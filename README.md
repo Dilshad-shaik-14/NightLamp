@@ -16,7 +16,7 @@ Give it three inputs:
 - A GitHub repo
 - An error log
 
-Gemini reads your entire stack, matches signals against a diagnostic playbook of the six most common AI-app failure modes, and returns a health report in plain English — with a fix.
+Nightlamp checks your target URL status, reads a public GitHub repo's root `package.json`, and sends those signals plus your pasted error logs to Gemini to match against six common AI-app failure modes and return a plain-English report.
 
 ```
 🔴 CRITICAL  →  Active failure breaking users right now
@@ -54,9 +54,9 @@ Output:  Red/yellow/green health report per module
 ## Tech Stack
 
 ```
-Frontend    React + custom CSS design system
+Frontend    React + Vite + custom CSS design system
 Backend     Node.js + Express
-AI Brain    Gemini 2.5 Flash (Google AI API)
+AI Brain    Gemini 3.6 Flash / 3.5 Flash-Lite / 3.8 Flash (Google AI API)
 Fonts       Space Mono + Outfit
 ```
 
@@ -67,12 +67,20 @@ Fonts       Space Mono + Outfit
 ```
 nightlamp/
 ├── frontend/
+│   ├── vite.config.js       # Dev server + /api proxy to backend
+│   ├── test/                # Frontend unit & proxy tests
 │   └── src/
 │       ├── App.jsx          # Main app — all screens
+│       ├── scanState.js     # Scan screen/error state reducer
 │       ├── Shuffle.jsx      # Animated text component
 │       └── index.css        # Design system + tokens
 └── backend/
     ├── server.js            # Express server + Gemini integration
+    ├── lib/
+    │   ├── validation.js    # Input, protocol, and GitHub repo validation
+    │   ├── ssrf.js          # SSRF, pinned-IP, and redirect checks
+    │   └── models.js        # Allow-listed Gemini 3 models
+    ├── test/                # Backend security & API tests
     ├── .env                 # API key (not committed)
     └── package.json
 ```
@@ -143,7 +151,16 @@ Open `http://localhost:5173`
 
 ---
 
-### 4. Run a diagnostic
+### 4. Run tests
+
+```bash
+cd backend && npm test
+cd ../frontend && npm test
+```
+
+---
+
+### 5. Run a diagnostic
 
 Paste any of these into the input fields to test:
 
@@ -171,14 +188,14 @@ https://github.com/calcom/cal.com
 
 ### `POST /api/analyze`
 
-Runs a full diagnostic. All fields optional but at least one required.
+Runs a diagnostic. All fields optional, at least one non-empty input required. Requests are rate-limited (default 20 per 15 minutes per IP), `url` must point to a public `http://` or `https://` address (private/loopback/metadata IPs and unsafe redirects are blocked), `repo` must be a `github.com/<owner>/<repo>` URL, and `model` must be in the server's allow-list.
 
 ```json
 {
   "url":    "https://yourapp.com",
   "repo":   "https://github.com/org/repo",
   "logs":   "paste raw error logs here",
-  "model":  "gemini-2.5-flash"
+  "model":  "gemini-3.6-flash"
 }
 ```
 
@@ -215,33 +232,38 @@ Runs a full diagnostic. All fields optional but at least one required.
 
 ## Available Models
 
-Switch models via the `model` field in the request body or the dropdown in the UI:
+Switch models via the `model` field in the request body or the dropdown in the UI (requests for unlisted models return `400`):
 
 | Model | Speed | Best For |
 |---|---|---|
-| `gemini-2.5-flash` | Fast | Default — best quality |
-| `gemini-2.5-flash-lite` | Faster | High traffic / fallback |
-| `gemini-2.0-flash-lite` | Fastest | Rate limit fallback |
+| `gemini-3.6-flash` | Fast | Default — balanced quality & speed |
+| `gemini-3.5-flash-lite` | Fastest | High throughput / low-cost fallback |
+| `gemini-3.8-flash` | Fast | Latest Flash generation |
 
-The backend automatically falls back through all three if one hits quota — the demo never crashes.
+The backend validates against this allow-list and automatically falls back through the remaining models if one fails or hits quota (returning `502` if all fail).
 
 ---
 
 ## Environment Variables
 
+Loaded from `backend/.env`:
+
 | Variable | Required | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | Yes | From [aistudio.google.com](https://aistudio.google.com) |
 | `PORT` | No | Default: `5000` |
+| `ALLOWED_ORIGINS` | No | Comma-separated allowed CORS origins (Default: `http://localhost:5173`) |
+| `RATE_LIMIT_MAX` | No | Max `POST /api/analyze` requests per 15-minute window per IP (Default: `20`) |
+| `TRUST_PROXY` | No | Reverse proxy hops (`1` automatically on Vercel, `false` locally) |
 
 ---
 
 ## Known Limitations
 
 - GitHub reading only works on **public repos**
-- Package.json must be at the **repo root on the `main` branch**
-- Gemini 2.5 Flash free tier has a **per-minute rate limit** — wait 60 seconds between rapid test runs
-- No persistent storage — reports are session-only (export JSON to save)
+- Reads `package.json` from the **repo root on the default branch (`HEAD`)**
+- Gemini API free tier has a **per-minute rate limit** — wait between rapid test runs
+- No persistent storage — reports are session-only (copy individual module fixes with `[ COPY ]`)
 
 ---
 
