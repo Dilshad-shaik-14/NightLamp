@@ -6,6 +6,7 @@ import type {
   CollectorType,
   EvidenceRecord,
 } from "@nightlamp/shared";
+import { DependencyCollector, type DependencyCollectorOptions } from "./dependency.js";
 
 export * from "./dependency.js";
 
@@ -63,4 +64,26 @@ export class CollectorRegistry {
     );
     return results;
   }
+}
+
+function makeUnimplementedCollector(name: CollectorType, reason: string): Collector {
+  return {
+    name,
+    async collect() {
+      return createNotCheckedOutput(name, reason);
+    },
+  };
+}
+
+/**
+ * Default v2 collector registry. Unimplemented Phase 4 checks explicitly report `not_checked`.
+ */
+export function createDefaultCollectorRegistry(
+  depOptions: DependencyCollectorOptions = {}
+): CollectorRegistry {
+  return new CollectorRegistry()
+    .register(new DependencyCollector(depOptions))
+    .register(makeUnimplementedCollector("http_tls", "HTTP/TLS check not enabled yet."))
+    .register(makeUnimplementedCollector("logs", "Log pattern check not enabled yet."))
+    .register(makeUnimplementedCollector("repo_config", "Repository config check not enabled yet."));
 }

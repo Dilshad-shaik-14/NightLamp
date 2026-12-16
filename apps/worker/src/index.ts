@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { CollectorInput, EvidenceRecord } from "@nightlamp/shared";
-import { CollectorRegistry } from "@nightlamp/collectors";
+import { CollectorRegistry, createDefaultCollectorRegistry } from "@nightlamp/collectors";
 import {
   createDbPool,
   createJobQueue,
@@ -9,7 +9,7 @@ import {
   registerScanWorker,
   ScanRepository,
 } from "@nightlamp/db";
-import { RulesEngine, type RulesEvaluation } from "@nightlamp/rules";
+import { createDefaultRulesEngine, RulesEngine, type RulesEvaluation } from "@nightlamp/rules";
 
 export interface ScanPipelineResult {
   evidence: EvidenceRecord[];
@@ -35,8 +35,8 @@ export interface ProcessScanDeps {
     ScanRepository,
     "getScanInput" | "markScanRunning" | "saveScanResults" | "markScanFailed"
   >;
-  registry: CollectorRegistry;
-  rulesEngine: RulesEngine;
+  registry?: CollectorRegistry;
+  rulesEngine?: RulesEngine;
 }
 
 export async function processScanJob(scanId: string, deps: ProcessScanDeps): Promise<void> {
@@ -45,9 +45,12 @@ export async function processScanJob(scanId: string, deps: ProcessScanDeps): Pro
     throw new Error(`Scan ${scanId} not found.`);
   }
 
+  const registry = deps.registry ?? createDefaultCollectorRegistry();
+  const rulesEngine = deps.rulesEngine ?? createDefaultRulesEngine();
+
   await deps.repository.markScanRunning(scanId);
   try {
-    const result = await runScanPipeline(input, deps.registry, deps.rulesEngine);
+    const result = await runScanPipeline(input, registry, rulesEngine);
     await deps.repository.saveScanResults({
       scanId,
       overallStatus: result.evaluation.overallStatus,
@@ -68,8 +71,8 @@ if (isMain) {
   const pool = createDbPool(databaseUrl);
   const boss = createJobQueue(databaseUrl);
   const repository = new ScanRepository(pool);
-  const registry = new CollectorRegistry();
-  const rulesEngine = new RulesEngine();
+  const registry = createDefaultCollectorRegistry();
+  const rulesEngine = createDefaultRulesEngine();
 
   await boss.start();
   await registerScanWorker(boss, async (job) => {

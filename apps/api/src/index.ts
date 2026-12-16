@@ -2,7 +2,11 @@ import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
 import cors from "cors";
 import { z } from "zod";
-import { CreateScanInputSchema, type ScanReport } from "@nightlamp/shared";
+import {
+  CreateScanInputSchema,
+  type ScanProgressEvent,
+  type ScanReport,
+} from "@nightlamp/shared";
 import {
   createDbPool,
   createJobQueue,
@@ -15,12 +19,27 @@ import {
 const UuidSchema = z.string().uuid();
 
 export interface ApiDependencies {
-  repository?: Pick<ScanRepository, "createScan" | "getScanReport">;
+  repository?: Pick<ScanRepository, "createScan" | "getScanReport" | "listRecentScans">;
   enqueueScan?: (scanId: string) => Promise<string | null>;
+  ssePollIntervalMs?: number;
+}
+
+function stageForReport(report: ScanReport): { stage: string; message: string } {
+  if (report.scan.status === "queued") {
+    return { stage: "queued", message: "Scan queued for background worker..." };
+  }
+  if (report.scan.status === "running") {
+    return { stage: "collectors", message: "Running dependency & diagnostic collectors..." };
+  }
+  if (report.scan.status === "completed") {
+    return { stage: "completed", message: "Scan completed." };
+  }
+  return { stage: "failed", message: report.scan.error || "Scan failed." };
 }
 
 export function createApiApp(deps: ApiDependencies = {}): Express {
   const app = express();
+  app.set("trust proxy", process.env.VERCEL ? 1 : false);
   app.use(cors({ origin: process.env.ALLOWED_ORIGINS?.split(",") ?? ["http://localhost:5173"] }));
   app.use(express.json({ limit: "64kb" }));
 
@@ -34,6 +53,20 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
       return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
     }
     return res.status(200).json({ valid: true, input: parsed.data });
+  });
+
+  app.get("/api/v2/scans", async (_req, res) => {
+    if (!deps.repository) {
+      return res.status(503).json({ error: "Database is not configured." });
+    }
+    try {
+      const scans = await deps.repository.listRecentScans(20);
+      return res.status(200).json({ scans });
+    } catch (err) {
+      const msg = err instanceof Error ? redactDatabaseSecret(err.message) : "Failed to list scans";
+      console.error("Failed to list scans:", msg);
+      return res.status(500).json({ error: "Failed to list scans." });
+    }
   });
 
   app.post("/api/v2/scans", async (req, res) => {
@@ -80,6 +113,80 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
       console.error("Failed to load scan:", msg);
       return res.status(500).json({ error: "Failed to load scan." });
     }
+  });
+
+  app.get("/api/v2/scans/:id/events", async (req, res) => {
+    const idCheck = UuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: "Invalid scan ID." });
+    }
+    if (!deps.repository) {
+      return res.status(503).json({ error: "Database is not configured." });
+    }
+
+    const scanId = idCheck.data;
+    const initial = await deps.repository.getScanReport(scanId);
+    if (!initial) {
+      return res.status(404).json({ error: "Scan not found." });
+    }
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    });
+
+    let lastStatus = "";
+    let closed = false;
+
+    const sendEvent = (report: ScanReport) => {
+      const { stage, message } = stageForReport(report);
+      const payload: ScanProgressEvent = {
+        scanId: report.scan.id,
+        status: report.scan.status,
+        stage,
+        message,
+        timestamp: new Date().toISOString(),
+      };
+      res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
+      lastStatus = report.scan.status;
+    };
+
+    sendEvent(initial);
+    if (initial.scan.status === "completed" || initial.scan.status === "failed") {
+      res.end();
+      return;
+    }
+
+    const intervalMs = deps.ssePollIntervalMs ?? 500;
+    const timer = setInterval(() => {
+      if (closed) return;
+      void deps.repository!
+        .getScanReport(scanId)
+        .then((latest) => {
+          if (closed || !latest) return;
+          if (latest.scan.status !== lastStatus) {
+            sendEvent(latest);
+          }
+          if (latest.scan.status === "completed" || latest.scan.status === "failed") {
+            closed = true;
+            clearInterval(timer);
+            res.end();
+          }
+        })
+        .catch(() => {
+          if (!closed) {
+            closed = true;
+            clearInterval(timer);
+            res.end();
+          }
+        });
+    }, intervalMs);
+
+    req.on("close", () => {
+      closed = true;
+      clearInterval(timer);
+    });
   });
 
   return app;

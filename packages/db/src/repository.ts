@@ -196,6 +196,16 @@ export class ScanRepository {
     }
   }
 
+  async listRecentScans(limit = 20): Promise<Scan[]> {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    const res = await this.pool.query<ScanRow>(
+      `SELECT id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at
+       FROM scans ORDER BY created_at DESC LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map(mapScanRow);
+  }
+
   async getScanReport(scanId: string): Promise<ScanReport | null> {
     const scanRes = await this.pool.query<ScanRow>(
       `SELECT id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at
