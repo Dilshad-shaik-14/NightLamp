@@ -31,10 +31,8 @@ apps/worker (background worker) ────┘
 
 ```text
 NightLamp/
-├── api/
-│   └── index.js             # Vercel Serverless entrypoint (@nightlamp/api)
 ├── apps/
-│   ├── api/                 # Express REST + SSE API, CORS, rate limit, Vercel lazy handler
+│   ├── api/                 # Express REST + SSE API, CORS, rate limit, Vercel service handler
 │   ├── web/                 # React 19 + Vite UI
 │   └── worker/              # pg-boss background worker + planted-fault accuracy benchmark
 ├── packages/
@@ -45,7 +43,7 @@ NightLamp/
 │   └── shared/              # Shared Zod schemas and TypeScript contracts
 ├── docs/
 │   └── accuracy-report.md   # Measured catch-and-miss report from benchmark fixtures
-├── vercel.json              # Vercel build & /api rewrite config for Nightlamp v2
+├── vercel.json              # Vercel multi-service config (api + web) for Nightlamp v2
 └── backend/                 # Legacy v1 Express server (retained locally; not deployed)
 ```
 
@@ -179,7 +177,7 @@ When `GEMINI_API_KEY` is configured on the worker, `@nightlamp/explainer` sends 
 ## Deployment Architecture (All-in-One on Vercel + Neon)
 
 1. **Database ([Neon](https://neon.tech)):** Provision a Neon PostgreSQL database and run `DATABASE_URL=... npm run migrate --workspace=@nightlamp/db`.
-2. **Web + API + Inline Scan Execution ([Vercel](https://vercel.com)):** Connect the repository root on Vercel (`Root Directory: ./`). [vercel.json](vercel.json) runs `npm run build`, serves `apps/web/dist`, and routes `/api/(.*)` to [api/index.js](api/index.js) with `maxDuration: 60`. Add `DATABASE_URL` (and optional `GEMINI_API_KEY`) in Vercel Project Environment Variables. On Vercel, `POST /api/v2/scans` triggers `processScanJob` in the background using `@vercel/functions` `waitUntil()`, and the frontend automatically falls back to polling if the SSE connection closes early.
+2. **Web + API + Inline Scan Execution ([Vercel Services](https://vercel.com/docs/services)):** Connect the repository root on Vercel (`Root Directory: ./`). [vercel.json](vercel.json) defines two public services (`web` at `apps/web` for `/(.*)`, and `api` at `apps/api` for `/api/(.*)` with `maxDuration: 60`). Add `DATABASE_URL` (and optional `GEMINI_API_KEY`) in Vercel Project Environment Variables. On Vercel, `POST /api/v2/scans` triggers `processScanJob` in the background using `@vercel/functions` `waitUntil()`, and the frontend automatically falls back to polling if the SSE connection closes early.
 3. **Optional Dedicated Worker (`apps/worker`):** For long-running queues or automatic `pg-boss` retries outside serverless, set `INLINE_SCAN_WORKER=false` on the API and run `npm start --workspace=@nightlamp/worker` on Render, Railway, or Fly.io against the same Neon `DATABASE_URL`.
 
 ---
