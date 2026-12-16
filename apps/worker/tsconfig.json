@@ -9,6 +9,7 @@
     { "path": "../../packages/shared" },
     { "path": "../../packages/db" },
     { "path": "../../packages/collectors" },
-    { "path": "../../packages/rules" }
+    { "path": "../../packages/rules" },
+    { "path": "../../packages/explainer" }
   ]
 }

@@ -77,12 +77,18 @@ export interface CreateScanParams {
   logs: string;
 }
 
+export interface PersistedFindingInput extends DraftFinding {
+  explanation?: string;
+  remediation?: string[];
+  aiGenerated?: boolean;
+}
+
 export interface SaveScanResultsParams {
   scanId: string;
   overallStatus: OverallStatus;
   aiAvailable: boolean;
   evidence: EvidenceRecord[];
-  findings: DraftFinding[];
+  findings: PersistedFindingInput[];
 }
 
 export class ScanRepository {
@@ -157,9 +163,13 @@ export class ScanRepository {
 
       for (const finding of params.findings) {
         const findingId = randomUUID();
+        const explanation = finding.explanation ?? finding.templateExplanation;
+        const remediation = finding.remediation ?? finding.templateRemediation;
+        const aiGenerated = finding.aiGenerated ?? false;
+
         await client.query(
           `INSERT INTO findings (id, scan_id, rule_id, issue_type, severity, title, explanation, remediation, ai_generated)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, false)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
           [
             findingId,
             params.scanId,
@@ -167,8 +177,9 @@ export class ScanRepository {
             finding.issueType,
             finding.severity,
             finding.title,
-            finding.templateExplanation,
-            JSON.stringify(finding.templateRemediation),
+            explanation,
+            JSON.stringify(remediation),
+            aiGenerated,
           ]
         );
 

@@ -9,6 +9,11 @@ import {
   registerScanWorker,
   ScanRepository,
 } from "@nightlamp/db";
+import {
+  explainFindings,
+  type ExplainedFinding,
+  type ExplainerOptions,
+} from "@nightlamp/explainer";
 import { createDefaultRulesEngine, RulesEngine, type RulesEvaluation } from "@nightlamp/rules";
 
 export interface ScanPipelineResult {
@@ -37,6 +42,7 @@ export interface ProcessScanDeps {
   >;
   registry?: CollectorRegistry;
   rulesEngine?: RulesEngine;
+  explainerOptions?: ExplainerOptions;
 }
 
 export async function processScanJob(scanId: string, deps: ProcessScanDeps): Promise<void> {
@@ -47,16 +53,22 @@ export async function processScanJob(scanId: string, deps: ProcessScanDeps): Pro
 
   const registry = deps.registry ?? createDefaultCollectorRegistry();
   const rulesEngine = deps.rulesEngine ?? createDefaultRulesEngine();
+  const explainerOptions: ExplainerOptions = deps.explainerOptions ?? {
+    apiKey: process.env.GEMINI_API_KEY,
+  };
 
   await deps.repository.markScanRunning(scanId);
   try {
     const result = await runScanPipeline(input, registry, rulesEngine);
+    const explained: { findings: ExplainedFinding[]; aiAvailable: boolean } =
+      await explainFindings(result.evaluation.findings, result.evidence, explainerOptions);
+
     await deps.repository.saveScanResults({
       scanId,
       overallStatus: result.evaluation.overallStatus,
-      aiAvailable: false,
+      aiAvailable: explained.aiAvailable,
       evidence: result.evidence,
-      findings: result.evaluation.findings,
+      findings: explained.findings,
     });
   } catch (err) {
     const message = err instanceof Error ? redactDatabaseSecret(err.message) : "Worker failed";
