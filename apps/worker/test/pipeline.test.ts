@@ -125,7 +125,7 @@ test("processScanJob runs lockfile -> OSV -> deterministic rules -> saved report
         states.push(`failed:${msg}`);
       },
     },
-    registry: createDefaultCollectorRegistry({ fetchImpl: fakeFetch }),
+    registry: createDefaultCollectorRegistry({ fetchImpl: fakeFetch }, {}, { fetchImpl: fakeFetch }),
     rulesEngine: createDefaultRulesEngine(),
   });
 

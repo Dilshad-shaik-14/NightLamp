@@ -7,10 +7,12 @@ import type {
 import { DependencyVulnerabilityRule } from "./dependencyRule.js";
 import { HttpTlsRule } from "./httpTlsRule.js";
 import { LogPatternRule } from "./logsRule.js";
+import { RepoConfigRule } from "./repoConfigRule.js";
 
 export * from "./dependencyRule.js";
 export * from "./httpTlsRule.js";
 export * from "./logsRule.js";
+export * from "./repoConfigRule.js";
 
 export interface RulesEvaluation {
   overallStatus: OverallStatus;
@@ -61,5 +63,6 @@ export function createDefaultRulesEngine(): RulesEngine {
   return new RulesEngine()
     .register(new DependencyVulnerabilityRule())
     .register(new HttpTlsRule())
-    .register(new LogPatternRule());
+    .register(new LogPatternRule())
+    .register(new RepoConfigRule());
 }

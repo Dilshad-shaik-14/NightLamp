@@ -9,10 +9,12 @@ import type {
 import { DependencyCollector, type DependencyCollectorOptions } from "./dependency.js";
 import { HttpTlsCollector, type HttpTlsCollectorOptions } from "./httpTls.js";
 import { LogCollector } from "./logs.js";
+import { RepoConfigCollector, type RepoConfigCollectorOptions } from "./repoConfig.js";
 
 export * from "./dependency.js";
 export * from "./httpTls.js";
 export * from "./logs.js";
+export * from "./repoConfig.js";
 
 export function createNotCheckedOutput(
   collector: CollectorType,
@@ -70,25 +72,17 @@ export class CollectorRegistry {
   }
 }
 
-function makeUnimplementedCollector(name: CollectorType, reason: string): Collector {
-  return {
-    name,
-    async collect() {
-      return createNotCheckedOutput(name, reason);
-    },
-  };
-}
-
 /**
- * Default v2 collector registry. Unimplemented Phase 4 checks explicitly report `not_checked`.
+ * Default v2 collector registry covering dependencies, HTTP/TLS, logs, and repository config.
  */
 export function createDefaultCollectorRegistry(
   depOptions: DependencyCollectorOptions = {},
-  httpTlsOptions: HttpTlsCollectorOptions = {}
+  httpTlsOptions: HttpTlsCollectorOptions = {},
+  repoConfigOptions: RepoConfigCollectorOptions = {}
 ): CollectorRegistry {
   return new CollectorRegistry()
     .register(new DependencyCollector(depOptions))
     .register(new HttpTlsCollector(httpTlsOptions))
     .register(new LogCollector())
-    .register(makeUnimplementedCollector("repo_config", "Repository config check not enabled yet."));
+    .register(new RepoConfigCollector(repoConfigOptions));
 }
