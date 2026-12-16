@@ -10,7 +10,8 @@
     "build": "tsc -b && npm run build --workspace=@nightlamp/web",
     "typecheck": "tsc -b && npm run typecheck --workspaces --if-present",
     "lint": "eslint . && npm run lint --workspace=@nightlamp/web",
-    "test": "npm test --workspaces --if-present"
+    "test": "npm test --workspaces --if-present",
+    "benchmark": "npm run benchmark --workspace=@nightlamp/worker"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
