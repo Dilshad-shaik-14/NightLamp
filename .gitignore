@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.tsbuildinfo
 *.local
+.agents/
 
 # Editor directories and files
 .vscode/*

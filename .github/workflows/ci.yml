@@ -54,9 +54,5 @@ jobs:
       - name: Run v2 workspace tests (including live PostgreSQL + pg-boss)
         run: npm test
 
-      - name: Install and test v1 backend (until Phase 7 cutover)
-        working-directory: backend
-        run: |
-          npm ci
-          npm test
-          npm audit --omit=dev
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
