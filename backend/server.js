@@ -5,6 +5,7 @@ const cors = require("cors");
 const { rateLimit } = require("express-rate-limit");
 const { validateAnalyzeBody } = require("./lib/validation");
 const { safeFetch } = require("./lib/ssrf");
+const { MODEL_CONFIG, resolveModelSequence } = require("./lib/models");
 
 function parseAllowedOrigins(override) {
   if (Array.isArray(override)) return override.map((o) => o.trim()).filter(Boolean);
@@ -108,6 +109,9 @@ function createApp(options = {}) {
     res.json({ status: "ok", gemini: !!process.env.GEMINI_API_KEY });
   });
 
+  const fetchImpl = options.geminiFetch || globalThis.fetch;
+  const geminiTimeoutMs = options.geminiTimeoutMs ?? 15000;
+
   app.post("/api/analyze", analyzeLimiter, async (req, res) => {
     try {
     const validation = validateAnalyzeBody(req.body);
@@ -116,10 +120,15 @@ function createApp(options = {}) {
     }
 
     const { url, repo, rawPackageJsonUrl, logs: safeLogs, model: requestedModel } = validation.data;
-    const { apiKey } = req.body;
+    const modelChoice = resolveModelSequence(requestedModel);
+    if (modelChoice.error) {
+      return res.status(400).json({ error: modelChoice.error });
+    }
 
-    const key = apiKey || process.env.GEMINI_API_KEY;
-    if (!key) return res.status(400).json({ error: "NO_KEY" });
+    const key = process.env.GEMINI_API_KEY;
+    if (!key) {
+      return res.status(503).json({ error: "Gemini API key is not configured on the server." });
+    }
 
     // 1. Ping the URL (SSRF-safe, pinned IP, manual redirect validation)
     let urlStatus = "";
@@ -157,42 +166,55 @@ ${safeLogs || "not provided"}
 
 Return only a valid JSON health report. No markdown fences, no explanation.`;
 
-    // 3. Try models in order — fallback if quota hit
-    const MODELS = [
-      requestedModel,
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
-      "gemini-2.0-flash-lite",
-    ].filter(Boolean);
+    // 3. Try allow-listed Gemini 3 models in order — fallback if quota hit
+    let geminiRes = null;
+    let data = {};
+    let lastErrorMessage = "";
 
-    let geminiRes, data;
-    for (const model of MODELS) {
-      geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-            contents: [{ parts: [{ text: userMessage }] }],
-            generationConfig: {
-              temperature: 0.3,
-              maxOutputTokens: 2048,
-              thinkingConfig: { thinkingBudget: 0 }, // disable thinking preamble
+    for (const model of modelChoice.models) {
+      const { thinkingLevel } = MODEL_CONFIG[model];
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), geminiTimeoutMs);
+      try {
+        geminiRes = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": key,
             },
-          }),
+            signal: controller.signal,
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+              contents: [{ parts: [{ text: userMessage }] }],
+              generationConfig: {
+                temperature: 0.3,
+                maxOutputTokens: 2048,
+                thinkingConfig: { thinkingLevel },
+              },
+            }),
+          }
+        );
+        data = await geminiRes.json().catch(() => ({}));
+        if (geminiRes.ok) {
+          console.log(`Used model: ${model}`);
+          break;
         }
-      );
-      data = await geminiRes.json();
-      if (geminiRes.ok) {
-        console.log(`Used model: ${model}`);
-        break;
+        lastErrorMessage = data.error?.message || `Upstream HTTP ${geminiRes.status}`;
+        console.log(`Model ${model} failed: ${lastErrorMessage}`);
+      } catch (e) {
+        geminiRes = null;
+        lastErrorMessage =
+          e.name === "AbortError" ? `Gemini request timed out after ${geminiTimeoutMs}ms` : e.message;
+        console.log(`Model ${model} failed: ${lastErrorMessage}`);
+      } finally {
+        clearTimeout(timer);
       }
-      console.log(`Model ${model} failed: ${data.error?.message}`);
     }
 
-    if (!geminiRes.ok) {
-      throw new Error(data.error?.message || "All models failed");
+    if (!geminiRes || !geminiRes.ok) {
+      return res.status(502).json({ error: lastErrorMessage || "All models failed" });
     }
 
     let text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
