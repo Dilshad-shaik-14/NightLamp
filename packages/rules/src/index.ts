@@ -4,6 +4,9 @@ import type {
   OverallStatus,
   Rule,
 } from "@nightlamp/shared";
+import { DependencyVulnerabilityRule } from "./dependencyRule.js";
+
+export * from "./dependencyRule.js";
 
 export interface RulesEvaluation {
   overallStatus: OverallStatus;
@@ -48,4 +51,8 @@ export function computeOverallStatus(
     return "incomplete";
   }
   return "healthy";
+}
+
+export function createDefaultRulesEngine(): RulesEngine {
+  return new RulesEngine().register(new DependencyVulnerabilityRule());
 }
