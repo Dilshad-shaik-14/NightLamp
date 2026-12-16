@@ -1,10 +1,23 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 const express = require("express");
 const cors = require("cors");
+const { validateAnalyzeBody } = require("./lib/validation");
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "64kb" }));
+
+// Return clean JSON errors when express.json() rejects malformed or oversized payloads.
+app.use((err, req, res, next) => {
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body too large." });
+  }
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({ error: "Invalid JSON body." });
+  }
+  return next(err);
+});
 
 const SYSTEM_PROMPT = `You are Nightlamp, an expert diagnostic engine for AI-built and no-code applications.
 You specialize in identifying these exact failure patterns:
@@ -47,27 +60,25 @@ app.get("/api/health", (req, res) => {
 
 app.post("/api/analyze", async (req, res) => {
   try {
-    const { url, repo, logs, apiKey, model: requestedModel } = req.body;
+    const validation = validateAnalyzeBody(req.body);
+    if (validation.error) {
+      return res.status(400).json({ error: validation.error });
+    }
+
+    const { url, repo, logs: safeLogs, model: requestedModel } = validation.data;
+    const { apiKey } = req.body;
 
     const key = apiKey || process.env.GEMINI_API_KEY;
     if (!key) return res.status(400).json({ error: "NO_KEY" });
-
-    if (!url && !repo && !logs) {
-      return res.status(400).json({ error: "Provide at least one input." });
-    }
-
-    const safeLogs = (logs || "").slice(0, 8000);
 
     // 1. Ping the URL
     let urlStatus = "";
     if (url) {
       try {
-        let fetchUrl = url;
-        if (!fetchUrl.startsWith("http")) fetchUrl = "https://" + fetchUrl;
         const controller = new AbortController();
         setTimeout(() => controller.abort(), 5000);
         const start = Date.now();
-        const ping = await fetch(fetchUrl, { signal: controller.signal });
+        const ping = await fetch(url, { signal: controller.signal });
         urlStatus = `URL responded with HTTP ${ping.status} in ~${Date.now() - start}ms`;
       } catch (e) {
         urlStatus = `URL is unreachable: ${e.message}`;
@@ -78,9 +89,7 @@ app.post("/api/analyze", async (req, res) => {
     let packageJsonData = "";
     if (repo) {
       try {
-        let rawUrl = repo;
-        if (!rawUrl.startsWith("http")) rawUrl = "https://" + rawUrl;
-        const raw = rawUrl
+        const raw = repo
           .replace("github.com", "raw.githubusercontent.com")
           .replace(/\/$/, "") + "/main/package.json";
         const pkgRes = await fetch(raw);
