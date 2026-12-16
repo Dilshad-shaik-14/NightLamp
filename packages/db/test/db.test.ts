@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +113,8 @@ test(
   async () => {
     const pool = new Pool({ connectionString: liveDbUrl });
     const boss = createJobQueue(liveDbUrl!);
+    let createdScanId: string | null = null;
+    let enqueuedJobId: string | null = null;
     try {
       await runMigrations(pool, migrationsDir);
       const repo = new ScanRepository(pool);
@@ -120,9 +123,10 @@ test(
         repoUrl: "https://github.com/org/repo",
         logs: "sample log",
       });
+      createdScanId = created.id;
       assert.equal(created.status, "queued");
 
-      const evidenceId = "22222222-2222-4222-8222-222222222222";
+      const evidenceId = randomUUID();
       await repo.saveScanResults({
         scanId: created.id,
         overallStatus: "warning",
@@ -158,9 +162,16 @@ test(
 
       await boss.start();
       const jobId = await enqueueScanJob(boss, created.id);
+      enqueuedJobId = jobId;
       assert.ok(jobId);
     } finally {
+      if (enqueuedJobId) {
+        await boss.deleteJob("scan.run", enqueuedJobId).catch(() => {});
+      }
       await boss.stop({ graceful: false }).catch(() => {});
+      if (createdScanId) {
+        await pool.query("DELETE FROM scans WHERE id = $1", [createdScanId]).catch(() => {});
+      }
       await pool.end();
     }
   }

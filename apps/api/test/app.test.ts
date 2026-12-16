@@ -46,17 +46,32 @@ function makeReport(status: ScanReport["scan"]["status"]): ScanReport {
 }
 
 test("GET /api/v2/health responds 200 with v2 status", async () => {
+  const prevDb = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
   const { server, baseUrl } = await startServer();
   try {
-    const res = await fetch(`${baseUrl}/api/v2/health`);
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.deepEqual(body, {
+    const resWithoutDb = await fetch(`${baseUrl}/api/v2/health`);
+    assert.equal(resWithoutDb.status, 200);
+    assert.deepEqual(await resWithoutDb.json(), {
       status: "ok",
       version: "2.0.0",
       databaseConfigured: false,
     });
+
+    process.env.DATABASE_URL = "postgres://user:pass@localhost:5432/nightlamp";
+    const resWithDb = await fetch(`${baseUrl}/api/v2/health`);
+    assert.equal(resWithDb.status, 200);
+    assert.deepEqual(await resWithDb.json(), {
+      status: "ok",
+      version: "2.0.0",
+      databaseConfigured: true,
+    });
   } finally {
+    if (prevDb === undefined) {
+      delete process.env.DATABASE_URL;
+    } else {
+      process.env.DATABASE_URL = prevDb;
+    }
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
