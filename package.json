@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b && npm run build:vercel --workspace=@nightlamp/api && npm run build --workspace=@nightlamp/web",
+    "build": "tsc -b && npm run build --workspace=@nightlamp/web",
     "typecheck": "tsc -b && npm run typecheck --workspaces --if-present",
     "lint": "eslint . && npm run lint --workspace=@nightlamp/web",
     "test": "npm test --workspaces --if-present",

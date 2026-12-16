@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import { attachDatabasePool, waitUntil } from "@vercel/functions";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
@@ -444,10 +443,7 @@ export function createServerlessApiApp(): Express {
 const serverlessApp: Express = createServerlessApiApp();
 export default serverlessApp;
 
-const isMain =
-  typeof import.meta?.url === "string" &&
-  Boolean(process.argv[1]) &&
-  fileURLToPath(import.meta.url) === process.argv[1];
+const isMain = typeof require !== "undefined" && require.main === module;
 if (isMain) {
   void (async () => {
     const port = Number(process.env.PORT || 5001);

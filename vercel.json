@@ -4,10 +4,10 @@
     "api": {
       "root": "apps/api",
       "framework": "express",
-      "entrypoint": "vercel.cjs",
-      "buildCommand": "cd ../.. && npx tsc -b && npm run build:vercel --workspace=@nightlamp/api",
+      "entrypoint": "src/index.ts",
+      "buildCommand": "cd ../.. && npx tsc -b",
       "functions": {
-        "vercel.cjs": {
+        "src/index.ts": {
           "maxDuration": 60
         }
       }
