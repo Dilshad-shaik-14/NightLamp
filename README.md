@@ -252,7 +252,7 @@ Loaded from `backend/.env`:
 |---|---|---|
 | `GEMINI_API_KEY` | Yes | From [aistudio.google.com](https://aistudio.google.com) |
 | `PORT` | No | Default: `5000` |
-| `ALLOWED_ORIGINS` | No | Comma-separated allowed CORS origins (Default: `http://localhost:5173`) |
+| `ALLOWED_ORIGINS` | No | Comma-separated allowed CORS origins (Default locally: `http://localhost:5173`; on Vercel, same-site and Vercel deployment URLs are also allowed automatically) |
 | `RATE_LIMIT_MAX` | No | Max `POST /api/analyze` requests per 15-minute window per IP (Default: `20`) |
 | `TRUST_PROXY` | No | Reverse proxy hops (`1` automatically on Vercel, `false` locally) |
 

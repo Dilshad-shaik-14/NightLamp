@@ -113,3 +113,90 @@ test("With trustProxy=1, separate real users have separate buckets and prepended
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+function requestWithHeaders(baseUrl, path, headers) {
+  const target = new URL(path, baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname,
+        method: "GET",
+        headers,
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers }));
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("On Vercel without ALLOWED_ORIGINS, allows Vercel deployment/same-site origins and still blocks cross-site origins", async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevProdUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const prevVercelUrl = process.env.VERCEL_URL;
+  const prevAllowed = process.env.ALLOWED_ORIGINS;
+
+  process.env.VERCEL = "1";
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = "nightlamp-app.vercel.app";
+  process.env.VERCEL_URL = "nightlamp-app-git-main.vercel.app";
+  delete process.env.ALLOWED_ORIGINS;
+
+  const { server, baseUrl } = await startApp({ rateLimitMax: 20 });
+  try {
+    // 1. Vercel production URL origin works even without ALLOWED_ORIGINS
+    const prodRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "https://nightlamp-app.vercel.app" },
+    });
+    assert.equal(prodRes.status, 200);
+    assert.equal(
+      prodRes.headers.get("access-control-allow-origin"),
+      "https://nightlamp-app.vercel.app"
+    );
+
+    // 2. Same-site custom domain on Vercel works (matching Host + same-origin)
+    const sameSiteRes = await requestWithHeaders(baseUrl, "/api/health", {
+      Origin: "https://custom.nightlamp.dev",
+      Host: "custom.nightlamp.dev",
+      "X-Forwarded-Proto": "https",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    assert.equal(sameSiteRes.status, 200);
+    assert.equal(
+      sameSiteRes.headers["access-control-allow-origin"],
+      "https://custom.nightlamp.dev"
+    );
+
+    // 3. Cross-origin attacker site is still blocked with 403
+    const evilRes = await requestWithHeaders(baseUrl, "/api/health", {
+      Origin: "https://evil.example.com",
+      Host: "nightlamp-app.vercel.app",
+      "X-Forwarded-Proto": "https",
+      "Sec-Fetch-Site": "cross-site",
+    });
+    assert.equal(evilRes.status, 403);
+
+    // 4. Spoofed cross-site Fetch Metadata is rejected even if Host matches Origin
+    const crossSiteRes = await requestWithHeaders(baseUrl, "/api/health", {
+      Origin: "https://custom.nightlamp.dev",
+      Host: "custom.nightlamp.dev",
+      "X-Forwarded-Proto": "https",
+      "Sec-Fetch-Site": "cross-site",
+    });
+    assert.equal(crossSiteRes.status, 403);
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevProdUrl === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevProdUrl;
+    if (prevVercelUrl === undefined) delete process.env.VERCEL_URL;
+    else process.env.VERCEL_URL = prevVercelUrl;
+    if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevAllowed;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

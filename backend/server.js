@@ -8,12 +8,38 @@ const { safeFetch } = require("./lib/ssrf");
 const { MODEL_CONFIG, resolveModelSequence } = require("./lib/models");
 
 function parseAllowedOrigins(override) {
-  if (Array.isArray(override)) return override.map((o) => o.trim()).filter(Boolean);
-  const raw = process.env.ALLOWED_ORIGINS;
-  if (raw && raw.trim()) {
-    return raw.split(",").map((o) => o.trim()).filter(Boolean);
+  let origins;
+  if (Array.isArray(override)) {
+    origins = override.map((o) => o.trim()).filter(Boolean);
+  } else {
+    const raw = process.env.ALLOWED_ORIGINS;
+    origins =
+      raw && raw.trim()
+        ? raw.split(",").map((o) => o.trim()).filter(Boolean)
+        : ["http://localhost:5173"];
+
+    if (process.env.VERCEL) {
+      for (const vercelHost of [
+        process.env.VERCEL_URL,
+        process.env.VERCEL_BRANCH_URL,
+        process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      ]) {
+        const clean = (vercelHost || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+        if (clean) origins.push(`https://${clean}`);
+      }
+    }
   }
-  return ["http://localhost:5173"];
+  return origins;
+}
+
+function isSameOriginOnVercel(req, origin) {
+  if (!process.env.VERCEL) return false;
+  const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin") return false;
+  const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+  const host = forwardedHost || String(req.headers.host || "").split(",")[0].trim();
+  if (!host) return false;
+  return origin === `${req.protocol}://${host}`;
 }
 
 function parseTrustProxy(override) {
@@ -69,15 +95,15 @@ function createApp(options = {}) {
   const trustProxy = parseTrustProxy(options.trustProxy);
   app.set("trust proxy", trustProxy);
 
-  app.use(
+  app.use((req, res, next) =>
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOriginSet.has(origin)) {
+        if (!origin || allowedOriginSet.has(origin) || isSameOriginOnVercel(req, origin)) {
           return callback(null, true);
         }
         return callback(Object.assign(new Error("CORS origin not allowed."), { status: 403 }));
       },
-    })
+    })(req, res, next)
   );
 
   app.use(express.json({ limit: "64kb" }));
