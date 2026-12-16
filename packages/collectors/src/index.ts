@@ -8,9 +8,11 @@ import type {
 } from "@nightlamp/shared";
 import { DependencyCollector, type DependencyCollectorOptions } from "./dependency.js";
 import { HttpTlsCollector, type HttpTlsCollectorOptions } from "./httpTls.js";
+import { LogCollector } from "./logs.js";
 
 export * from "./dependency.js";
 export * from "./httpTls.js";
+export * from "./logs.js";
 
 export function createNotCheckedOutput(
   collector: CollectorType,
@@ -87,6 +89,6 @@ export function createDefaultCollectorRegistry(
   return new CollectorRegistry()
     .register(new DependencyCollector(depOptions))
     .register(new HttpTlsCollector(httpTlsOptions))
-    .register(makeUnimplementedCollector("logs", "Log pattern check not enabled yet."))
+    .register(new LogCollector())
     .register(makeUnimplementedCollector("repo_config", "Repository config check not enabled yet."));
 }

@@ -6,9 +6,11 @@ import type {
 } from "@nightlamp/shared";
 import { DependencyVulnerabilityRule } from "./dependencyRule.js";
 import { HttpTlsRule } from "./httpTlsRule.js";
+import { LogPatternRule } from "./logsRule.js";
 
 export * from "./dependencyRule.js";
 export * from "./httpTlsRule.js";
+export * from "./logsRule.js";
 
 export interface RulesEvaluation {
   overallStatus: OverallStatus;
@@ -58,5 +60,6 @@ export function computeOverallStatus(
 export function createDefaultRulesEngine(): RulesEngine {
   return new RulesEngine()
     .register(new DependencyVulnerabilityRule())
-    .register(new HttpTlsRule());
+    .register(new HttpTlsRule())
+    .register(new LogPatternRule());
 }
