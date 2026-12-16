@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
@@ -46,8 +46,6 @@ const Shuffle = ({
   duration = 0.35,
   maxDelay = 0,
   ease = 'power3.out',
-  threshold = 0.1,
-  rootMargin = '-100px',
   tag = 'p',
   textAlign = 'center',
   onShuffleComplete,
@@ -58,13 +56,12 @@ const Shuffle = ({
   stagger = 0.03,
   scrambleCharset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
   colorFrom,
-  colorTo,
-  triggerOnce = true,
-  respectReducedMotion = true,
-  triggerOnHover = true
+  colorTo
 }) => {
   const ref = useRef(null);
-  const [fontsLoaded, setFontsLoaded] = useState(false);
+  const [fontsLoaded, setFontsLoaded] = useState(
+    () => !('fonts' in document) || document.fonts.status === 'loaded'
+  );
   const [ready, setReady] = useState(false);
 
   const splitRef = useRef(null);
@@ -73,11 +70,10 @@ const Shuffle = ({
   const playingRef = useRef(false);
 
   useEffect(() => {
-    if ('fonts' in document) {
-      if (document.fonts.status === 'loaded') setFontsLoaded(true);
-      else document.fonts.ready.then(() => setFontsLoaded(true));
-    } else setFontsLoaded(true);
-  }, []);
+    if (!fontsLoaded && 'fonts' in document) {
+      document.fonts.ready.then(() => setFontsLoaded(true));
+    }
+  }, [fontsLoaded]);
 
   useGSAP(
     () => {
@@ -94,7 +90,7 @@ const Shuffle = ({
         wrappersRef.current = [];
         playingRef.current = false;
         if (splitRef.current) {
-          try { splitRef.current.revert(); } catch (e) { }
+          try { splitRef.current.revert(); } catch { /* ignore revert cleanup errors */ }
           splitRef.current = null;
         }
       };
@@ -153,7 +149,7 @@ const Shuffle = ({
           inner.appendChild(final);
 
           const steps = rolls + 1;
-          let startX = 0, finalX = 0, startY = 0, finalY = 0;
+          let startX = 0, finalX = 0;
 
           if (shuffleDirection === 'right') { startX = -steps * w; finalX = 0; }
           else if (shuffleDirection === 'left') { startX = 0; finalX = -steps * w; }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useReducer } from "react";
+import { useState, useEffect, useReducer } from "react";
 import "./index.css";
 import LineWaves from './LineWaves';
 import Shuffle from './Shuffle';
@@ -276,7 +276,7 @@ function ReportDashboard({ report, onReset }) {
   const isCritical = report.overall_status === "critical";
   const overallColor = isCritical ? "var(--status-critical)" : report.overall_status === "warning" ? "var(--status-warning)" : "var(--status-healthy)";
   
-  const reportId = useMemo(() => Math.random().toString(36).substr(2, 6).toUpperCase(), []);
+  const [reportId] = useState(() => Math.random().toString(36).slice(2, 8).toUpperCase());
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: "1000px", margin: "0 auto", padding: "var(--space-xl) var(--space-md)" }}>
