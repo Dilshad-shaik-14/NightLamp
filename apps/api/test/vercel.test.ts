@@ -38,8 +38,12 @@ test("vercel.json configures multi-service deployment for Nightlamp v2 api and w
 
   assert.equal(vercelConfig.services?.api?.root, "apps/api");
   assert.equal(vercelConfig.services?.api?.framework, "express");
-  assert.equal(vercelConfig.services?.api?.entrypoint, "dist/index.js");
-  assert.equal(vercelConfig.services?.api?.functions?.["dist/index.js"]?.maxDuration, 60);
+  assert.equal(vercelConfig.services?.api?.entrypoint, "src/index.ts");
+  assert.equal(vercelConfig.services?.api?.functions?.["src/index.ts"]?.maxDuration, 60);
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "apps", "api", "src", "index.ts")),
+    true
+  );
 
   assert.equal(vercelConfig.services?.web?.root, "apps/web");
   assert.equal(vercelConfig.services?.web?.framework, "vite");
