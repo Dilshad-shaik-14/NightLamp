@@ -10,14 +10,16 @@ import { initialScanState, scanReducer } from "../src/scanState.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, "..");
 
-test("scanReducer preserves error when returning to input screen after a failed scan", () => {
+test("scanReducer preserves error when returning to input screen and updates SSE stageMessage", () => {
   let state = scanReducer(initialScanState, { type: "ENTER_INPUT" });
   assert.equal(state.screen, "input");
   assert.equal(state.error, null);
 
   state = scanReducer(state, { type: "SCAN_START" });
   assert.equal(state.screen, "loading");
-  assert.equal(state.error, null);
+
+  state = scanReducer(state, { type: "SCAN_PROGRESS", message: "SCANNING LOCKFILE..." });
+  assert.equal(state.stageMessage, "SCANNING LOCKFILE...");
 
   state = scanReducer(state, { type: "SCAN_ERROR", error: "Server unavailable" });
   assert.equal(state.screen, "input");
@@ -28,35 +30,40 @@ test("scanReducer preserves error when returning to input screen after a failed 
   assert.equal(state.error, null);
 });
 
-test("App.jsx does not clear error in a [screen] useEffect and uses current Gemini 3 models", async () => {
+test("App.jsx uses v2 APIs, displays real health/evidence/not-checked states, and avoids clearing errors on screen change", async () => {
   const appSource = await fs.readFile(path.join(frontendRoot, "src", "App.jsx"), "utf8");
   assert.doesNotMatch(appSource, /useEffect\(\(\)\s*=>\s*\{\s*setError\(null\)/);
-  assert.match(appSource, /value="gemini-3\.6-flash"/);
-  assert.match(appSource, /value="gemini-3\.5-flash-lite"/);
-  assert.match(appSource, /value="gemini-3\.8-flash"/);
-  assert.doesNotMatch(appSource, /gemini-2\.0-flash-lite/);
-  assert.doesNotMatch(appSource, /gemini-2\.5-flash/);
+  assert.doesNotMatch(appSource, /\[ CORE_STATUS: ONLINE \]/);
+  assert.match(appSource, /CHECK_COVERAGE/);
+  assert.match(appSource, /NOT CHECKED/);
+  assert.match(appSource, /EVIDENCE_LINKED/);
 });
 
-test("Vite dev server proxies /api requests to the backend target", async () => {
-  const received = [];
-  const mockBackend = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
-    });
-    req.on("end", () => {
-      received.push({ method: req.method, url: req.url, body });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ proxied: true, path: req.url }));
-    });
+test("Vite dev server proxies /api/v2 to v2 API and /api to legacy backend", async () => {
+  const v2Calls = [];
+  const v1Calls = [];
+
+  const mockV2 = http.createServer((req, res) => {
+    v2Calls.push(req.url);
+    res.writeHead(202, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ scanId: "11111111-1111-4111-8111-111111111111", status: "queued" }));
   });
 
-  await new Promise((resolve) => mockBackend.listen(0, "127.0.0.1", resolve));
-  const backendPort = mockBackend.address().port;
+  const mockV1 = http.createServer((req, res) => {
+    v1Calls.push(req.url);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: "ok" }));
+  });
 
-  const previousTarget = process.env.VITE_API_TARGET;
-  process.env.VITE_API_TARGET = `http://127.0.0.1:${backendPort}`;
+  await Promise.all([
+    new Promise((resolve) => mockV2.listen(0, "127.0.0.1", resolve)),
+    new Promise((resolve) => mockV1.listen(0, "127.0.0.1", resolve)),
+  ]);
+
+  const previousV1 = process.env.VITE_API_TARGET;
+  const previousV2 = process.env.VITE_V2_API_TARGET;
+  process.env.VITE_API_TARGET = `http://127.0.0.1:${mockV1.address().port}`;
+  process.env.VITE_V2_API_TARGET = `http://127.0.0.1:${mockV2.address().port}`;
 
   const vite = await createServer({
     root: frontendRoot,
@@ -66,21 +73,28 @@ test("Vite dev server proxies /api requests to the backend target", async () => 
 
   try {
     await vite.listen();
-    const address = vite.httpServer.address();
-    const res = await fetch(`http://127.0.0.1:${address.port}/api/analyze`, {
+    const port = vite.httpServer.address().port;
+
+    const v2Res = await fetch(`http://127.0.0.1:${port}/api/v2/scans`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ logs: "test" }),
+      body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
     });
-    assert.equal(res.status, 200);
-    const json = await res.json();
-    assert.equal(json.proxied, true);
-    assert.equal(json.path, "/api/analyze");
-    assert.equal(received.length, 1);
+    assert.equal(v2Res.status, 202);
+    assert.deepEqual(v2Calls, ["/api/v2/scans"]);
+
+    const v1Res = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(v1Res.status, 200);
+    assert.deepEqual(v1Calls, ["/api/health"]);
   } finally {
     await vite.close();
-    await new Promise((resolve) => mockBackend.close(resolve));
-    if (previousTarget === undefined) delete process.env.VITE_API_TARGET;
-    else process.env.VITE_API_TARGET = previousTarget;
+    await Promise.all([
+      new Promise((resolve) => mockV2.close(resolve)),
+      new Promise((resolve) => mockV1.close(resolve)),
+    ]);
+    if (previousV1 === undefined) delete process.env.VITE_API_TARGET;
+    else process.env.VITE_API_TARGET = previousV1;
+    if (previousV2 === undefined) delete process.env.VITE_V2_API_TARGET;
+    else process.env.VITE_V2_API_TARGET = previousV2;
   }
 });
