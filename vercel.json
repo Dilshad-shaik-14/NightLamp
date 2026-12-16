@@ -4,10 +4,10 @@
     "api": {
       "root": "apps/api",
       "framework": "express",
-      "entrypoint": "src/index.ts",
+      "entrypoint": "index.js",
       "buildCommand": "cd ../.. && npx tsc -b",
       "functions": {
-        "src/index.ts": {
+        "index.js": {
           "maxDuration": 60
         }
       }

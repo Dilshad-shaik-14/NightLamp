@@ -8,7 +8,7 @@ import {
   createServerlessApiApp,
   shouldUseInlineWorker,
   type ApiDependencies,
-} from "../src/index.js";
+} from "../src/app.mjs";
 
 function startServer(deps: ApiDependencies = {}) {
   const app = createApiApp(deps);

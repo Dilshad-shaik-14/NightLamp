@@ -38,10 +38,10 @@ test("vercel.json configures multi-service deployment for Nightlamp v2 api and w
 
   assert.equal(vercelConfig.services?.api?.root, "apps/api");
   assert.equal(vercelConfig.services?.api?.framework, "express");
-  assert.equal(vercelConfig.services?.api?.entrypoint, "src/index.ts");
-  assert.equal(vercelConfig.services?.api?.functions?.["src/index.ts"]?.maxDuration, 60);
+  assert.equal(vercelConfig.services?.api?.entrypoint, "index.js");
+  assert.equal(vercelConfig.services?.api?.functions?.["index.js"]?.maxDuration, 60);
   assert.equal(
-    fs.existsSync(path.join(repoRoot, "apps", "api", "src", "index.ts")),
+    fs.existsSync(path.join(repoRoot, "apps", "api", "index.js")),
     true
   );
 
@@ -56,9 +56,9 @@ test("vercel.json configures multi-service deployment for Nightlamp v2 api and w
     { source: "/(.*)", destination: { service: "web" } },
   ]);
 
-  const builtDist = path.join(repoRoot, "apps", "api", "dist", "index.js");
-  if (fs.existsSync(builtDist)) {
-    const mod = (await import("../dist/index.js")) as { default?: unknown };
+  const builtApp = path.join(repoRoot, "apps", "api", "dist", "app.mjs");
+  if (fs.existsSync(builtApp)) {
+    const mod = (await import("../index.js")) as { default?: unknown };
     assert.equal(typeof mod.default, "function");
   }
 });

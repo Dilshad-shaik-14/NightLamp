@@ -9,13 +9,13 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["packages/**/*.ts", "apps/**/*.{ts,tsx}", "*.mjs"],
+    files: ["packages/**/*.ts", "apps/**/*.{ts,mts,tsx}", "*.mjs"],
     languageOptions: {
       globals: globals.node,
     },
   },
   {
-    files: ["**/*.cjs"],
+    files: ["**/*.cjs", "apps/api/index.js"],
     languageOptions: {
       sourceType: "commonjs",
       globals: globals.node,
