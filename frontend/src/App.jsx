@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useReducer } from "react";
 import "./index.css";
 import LineWaves from './LineWaves';
 import Shuffle from './Shuffle';
+import { initialScanState, scanReducer } from './scanState';
 
 const SCAN_MESSAGES = [
   "INITIALIZING SECURE LINK...",
@@ -336,18 +337,13 @@ function ReportDashboard({ report, onReset }) {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState("landing");
+  const [scanState, dispatch] = useReducer(scanReducer, initialScanState);
+  const { screen, report, error } = scanState;
   const [url, setUrl] = useState("");
   const [repo, setRepo] = useState("");
   const [logs, setLogs] = useState("");
   const [scanMsg, setScanMsg] = useState(SCAN_MESSAGES[0]);
-  const [report, setReport] = useState(null);
-  const [error, setError] = useState(null);
-  const [model, setModel] = useState("gemini-2.5-flash");
-
-  useEffect(() => {
-    setError(null);
-  }, [screen]);
+  const [model, setModel] = useState("gemini-3.6-flash");
 
   useEffect(() => {
     if (screen !== "loading") return;
@@ -359,8 +355,7 @@ export default function App() {
 
   const runDiagnostic = async () => {
     if (!url && !repo && !logs) return;
-    setError(null);
-    setScreen("loading");
+    dispatch({ type: "SCAN_START" });
 
     try {
       const res = await fetch("/api/analyze", {
@@ -368,13 +363,11 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url, repo, logs, model })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "ANALYSIS_FAILED");
-      setReport(data);
-      setScreen("report");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      dispatch({ type: "SCAN_SUCCESS", report: data });
     } catch (err) {
-      setError(err.message);
-      setScreen("input");
+      dispatch({ type: "SCAN_ERROR", error: err.message });
     }
   };
 
@@ -382,9 +375,7 @@ export default function App() {
     setUrl("");
     setRepo("");
     setLogs("");
-    setReport(null);
-    setError(null);
-    setScreen("input");
+    dispatch({ type: "ENTER_INPUT" });
   };
 
   return (
@@ -433,9 +424,9 @@ export default function App() {
                 <div>
                   <label style={{ display: "block", fontFamily: "var(--font-display)", fontSize: "10px", color: "var(--text-muted)", marginBottom: "8px" }}>NEURAL_MODEL</label>
                   <select value={model} onChange={e => setModel(e.target.value)}>
-                    <option value="gemini-2.5-flash">GEMINI 2.5 FLASH</option>
-                    <option value="gemini-2.5-flash-lite">GEMINI 2.5 LITE</option>
-                    <option value="gemini-2.0-flash-lite">GEMINI 2.0 LITE</option>
+                    <option value="gemini-3.6-flash">GEMINI 3.6 FLASH</option>
+                    <option value="gemini-3.5-flash-lite">GEMINI 3.5 FLASH-LITE</option>
+                    <option value="gemini-3.8-flash">GEMINI 3.8 FLASH</option>
                   </select>
                 </div>
                 <div>
@@ -458,7 +449,7 @@ export default function App() {
       )}
 
       {screen === "loading" && <TerminalLoading message={scanMsg} />}
-      {screen === "report" && report && <ReportDashboard report={report} onReset={() => setScreen("input")} />}
+      {screen === "report" && report && <ReportDashboard report={report} onReset={() => dispatch({ type: "RESET_TO_INPUT" })} />}
     </div>
   );
 }
