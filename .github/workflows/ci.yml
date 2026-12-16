@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nightlamp
+          POSTGRES_PASSWORD: nightlamp_ci_password
+          POSTGRES_DB: nightlamp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U nightlamp -d nightlamp_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgres://nightlamp:nightlamp_ci_password@localhost:5432/nightlamp_test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install root workspace dependencies
+        run: npm ci
+
+      - name: Build v2 workspaces and web app
+        run: npm run build
+
+      - name: Typecheck v2 TypeScript workspaces
+        run: npm run typecheck
+
+      - name: Lint v2 workspaces and web app
+        run: npm run lint
+
+      - name: Run database migrations against PostgreSQL
+        run: npm run migrate --workspace=@nightlamp/db
+
+      - name: Run v2 workspace tests (including live PostgreSQL + pg-boss)
+        run: npm test
+
+      - name: Install and test v1 backend (until Phase 7 cutover)
+        working-directory: backend
+        run: |
+          npm ci
+          npm test
+          npm audit --omit=dev
