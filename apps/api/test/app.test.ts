@@ -2,7 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { ScanReport } from "@nightlamp/shared";
-import { createApiApp, type ApiDependencies } from "../src/index.js";
+import {
+  createApiApp,
+  createServerlessApiApp,
+  type ApiDependencies,
+} from "../src/index.js";
 
 function startServer(deps: ApiDependencies = {}) {
   const app = createApiApp(deps);
@@ -47,7 +51,11 @@ test("GET /api/v2/health responds 200 with v2 status", async () => {
     const res = await fetch(`${baseUrl}/api/v2/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.deepEqual(body, { status: "ok", version: "2.0.0" });
+    assert.deepEqual(body, {
+      status: "ok",
+      version: "2.0.0",
+      databaseConfigured: false,
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -159,6 +167,124 @@ test("GET /api/v2/scans/:id/events streams SSE progress updates until completion
     assert.match(streamText, /"status":"running"/);
     assert.match(streamText, /"status":"completed"/);
   } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("API enforces CORS allow-list, Vercel same-origin, malformed JSON handling, and rate limits", async () => {
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = "1";
+
+  const enqueued: string[] = [];
+  const { server, baseUrl } = await startServer({
+    allowedOrigins: ["http://localhost:5173"],
+    rateLimitMax: 2,
+    rateLimitWindowMs: 60_000,
+    trustProxy: 1,
+    repository: {
+      async createScan(params) {
+        return {
+          ...makeReport("queued").scan,
+          url: params.url,
+          repoUrl: params.repoUrl,
+        };
+      },
+      async getScanReport() {
+        return null;
+      },
+      async listRecentScans() {
+        return [];
+      },
+    },
+    enqueueScan: async (scanId) => {
+      enqueued.push(scanId);
+      return "job-1";
+    },
+  });
+
+  try {
+    const blocked = await fetch(`${baseUrl}/api/v2/health`, {
+      headers: { Origin: "https://evil.example.com" },
+    });
+    assert.equal(blocked.status, 403);
+    assert.deepEqual(await blocked.json(), { error: "CORS origin not allowed." });
+
+    const host = new URL(baseUrl).host;
+    const sameOrigin = await fetch(`${baseUrl}/api/v2/health`, {
+      headers: {
+        Origin: `http://${host}`,
+        "sec-fetch-site": "same-origin",
+      },
+    });
+    assert.equal(sameOrigin.status, 200);
+
+    const malformed = await fetch(`${baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: "Invalid JSON body." });
+
+    for (let i = 0; i < 2; i += 1) {
+      const ok = await fetch(`${baseUrl}/api/v2/scans`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.10",
+        },
+        body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
+      });
+      assert.equal(ok.status, 202);
+    }
+
+    const throttled = await fetch(`${baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.10",
+      },
+      body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
+    });
+    assert.equal(throttled.status, 429);
+    assert.equal(enqueued.length, 2);
+  } finally {
+    if (prevVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = prevVercel;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("createServerlessApiApp returns health 200 and clean 503 when DATABASE_URL is unset", async () => {
+  const prevDb = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+
+  const app = createServerlessApiApp();
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = http.createServer(app);
+    s.listen(0, "127.0.0.1", () => resolve(s));
+  });
+
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected numeric port");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const health = await fetch(`${baseUrl}/api/v2/health`);
+    assert.equal(health.status, 200);
+    const healthJson = (await health.json()) as { databaseConfigured: boolean };
+    assert.equal(healthJson.databaseConfigured, false);
+
+    const scans = await fetch(`${baseUrl}/api/v2/scans`);
+    assert.equal(scans.status, 503);
+    assert.deepEqual(await scans.json(), { error: "Database is not configured." });
+  } finally {
+    if (prevDb !== undefined) {
+      process.env.DATABASE_URL = prevDb;
+    }
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
