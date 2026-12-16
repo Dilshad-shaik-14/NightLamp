@@ -77,18 +77,26 @@ export async function processScanJob(scanId: string, deps: ProcessScanDeps): Pro
   }
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+const isMain =
+  typeof import.meta?.url === "string" &&
+  Boolean(process.argv[1]) &&
+  fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
-  const databaseUrl = getDatabaseUrl();
-  const pool = createDbPool(databaseUrl);
-  const boss = createJobQueue(databaseUrl);
-  const repository = new ScanRepository(pool);
-  const registry = createDefaultCollectorRegistry();
-  const rulesEngine = createDefaultRulesEngine();
+  void (async () => {
+    const databaseUrl = getDatabaseUrl();
+    const pool = createDbPool(databaseUrl);
+    const boss = createJobQueue(databaseUrl);
+    const repository = new ScanRepository(pool);
+    const registry = createDefaultCollectorRegistry();
+    const rulesEngine = createDefaultRulesEngine();
 
-  await boss.start();
-  await registerScanWorker(boss, async (job) => {
-    await processScanJob(job.data.scanId, { repository, registry, rulesEngine });
+    await boss.start();
+    await registerScanWorker(boss, async (job) => {
+      await processScanJob(job.data.scanId, { repository, registry, rulesEngine });
+    });
+    console.log("Nightlamp v2 worker listening for scan.run jobs");
+  })().catch((err) => {
+    console.error("Failed to start Nightlamp v2 worker:", err);
+    process.exit(1);
   });
-  console.log("Nightlamp v2 worker listening for scan.run jobs");
 }

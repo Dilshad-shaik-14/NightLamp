@@ -19,8 +19,9 @@ export interface DbPool extends DbClient {
   end(): Promise<void>;
 }
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, "../migrations");
+const currentDir =
+  typeof import.meta?.url === "string" ? path.dirname(fileURLToPath(import.meta.url)) : __dirname;
+export const DEFAULT_MIGRATIONS_DIR = path.resolve(currentDir, "../migrations");
 
 /**
  * Apply pending SQL migrations in filename order inside per-file transactions.

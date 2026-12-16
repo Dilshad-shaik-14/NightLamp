@@ -2,8 +2,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRootEnv = path.resolve(__dirname, "../../../.env");
+const currentDir =
+  typeof import.meta?.url === "string" ? path.dirname(fileURLToPath(import.meta.url)) : __dirname;
+const repoRootEnv = path.resolve(currentDir, "../../../.env");
 
 dotenv.config({ path: repoRootEnv, quiet: true });
 

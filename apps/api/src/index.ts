@@ -444,21 +444,29 @@ export function createServerlessApiApp(): Express {
 const serverlessApp: Express = createServerlessApiApp();
 export default serverlessApp;
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+const isMain =
+  typeof import.meta?.url === "string" &&
+  Boolean(process.argv[1]) &&
+  fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
-  const port = Number(process.env.PORT || 5001);
-  const databaseUrl = getDatabaseUrl();
-  const pool = createDbPool(databaseUrl);
-  const boss = createJobQueue(databaseUrl);
-  const repository = new ScanRepository(pool);
+  void (async () => {
+    const port = Number(process.env.PORT || 5001);
+    const databaseUrl = getDatabaseUrl();
+    const pool = createDbPool(databaseUrl);
+    const boss = createJobQueue(databaseUrl);
+    const repository = new ScanRepository(pool);
 
-  await boss.start();
-  const app = createApiApp({
-    repository,
-    enqueueScan: (scanId) => enqueueScanJob(boss, scanId),
-  });
+    await boss.start();
+    const app = createApiApp({
+      repository,
+      enqueueScan: (scanId) => enqueueScanJob(boss, scanId),
+    });
 
-  app.listen(port, () => {
-    console.log(`Nightlamp v2 API listening on http://localhost:${port}`);
+    app.listen(port, () => {
+      console.log(`Nightlamp v2 API listening on http://localhost:${port}`);
+    });
+  })().catch((err) => {
+    console.error("Failed to start Nightlamp v2 API:", err);
+    process.exit(1);
   });
 }

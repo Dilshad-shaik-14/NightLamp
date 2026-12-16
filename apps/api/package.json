@@ -5,7 +5,8 @@
   "type": "module",
   "main": "./dist/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:vercel",
+    "build:vercel": "esbuild dist/index.js --bundle --platform=node --format=cjs --outfile=dist/vercel.cjs --external:express --external:cors --external:express-rate-limit --external:@vercel/functions --external:pg --external:pg-boss --external:dotenv --external:zod",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "test": "node --import tsx --test test/*.test.ts"
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6"
+    "@types/express": "^5.0.6",
+    "esbuild": "^0.28.2"
   }
 }
