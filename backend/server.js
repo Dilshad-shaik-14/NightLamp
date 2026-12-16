@@ -2,23 +2,30 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 const express = require("express");
 const cors = require("cors");
+const { rateLimit } = require("express-rate-limit");
 const { validateAnalyzeBody } = require("./lib/validation");
 const { safeFetch } = require("./lib/ssrf");
 
-const app = express();
-app.use(cors());
-app.use(express.json({ limit: "64kb" }));
+function parseAllowedOrigins(override) {
+  if (Array.isArray(override)) return override.map((o) => o.trim()).filter(Boolean);
+  const raw = process.env.ALLOWED_ORIGINS;
+  if (raw && raw.trim()) {
+    return raw.split(",").map((o) => o.trim()).filter(Boolean);
+  }
+  return ["http://localhost:5173"];
+}
 
-// Return clean JSON errors when express.json() rejects malformed or oversized payloads.
-app.use((err, req, res, next) => {
-  if (err && err.type === "entity.too.large") {
-    return res.status(413).json({ error: "Request body too large." });
+function parseTrustProxy(override) {
+  if (override !== undefined) return override === true ? 1 : override;
+  const raw = process.env.TRUST_PROXY;
+  if (raw !== undefined && raw.trim() !== "") {
+    if (raw.trim().toLowerCase() === "false") return false;
+    const hops = Number(raw);
+    if (Number.isInteger(hops) && hops > 0) return hops;
+    return false;
   }
-  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
-    return res.status(400).json({ error: "Invalid JSON body." });
-  }
-  return next(err);
-});
+  return process.env.VERCEL ? 1 : false;
+}
 
 const SYSTEM_PROMPT = `You are Nightlamp, an expert diagnostic engine for AI-built and no-code applications.
 You specialize in identifying these exact failure patterns:
@@ -55,12 +62,54 @@ Return this exact schema:
 Always return 4-7 modules. Include both healthy and broken modules.
 Be specific and actionable. Write like you're talking to a non-technical founder.`;
 
-app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", gemini: !!process.env.GEMINI_API_KEY });
-});
+function createApp(options = {}) {
+  const app = express();
+  const allowedOriginSet = new Set(parseAllowedOrigins(options.allowedOrigins));
+  const trustProxy = parseTrustProxy(options.trustProxy);
+  app.set("trust proxy", trustProxy);
 
-app.post("/api/analyze", async (req, res) => {
-  try {
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin || allowedOriginSet.has(origin)) {
+          return callback(null, true);
+        }
+        return callback(Object.assign(new Error("CORS origin not allowed."), { status: 403 }));
+      },
+    })
+  );
+
+  app.use(express.json({ limit: "64kb" }));
+
+  // Return clean JSON errors for CORS rejections and malformed/oversized JSON bodies.
+  app.use((err, req, res, next) => {
+    if (err && err.status === 403) {
+      return res.status(403).json({ error: err.message });
+    }
+    if (err && err.type === "entity.too.large") {
+      return res.status(413).json({ error: "Request body too large." });
+    }
+    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+      return res.status(400).json({ error: "Invalid JSON body." });
+    }
+    return next(err);
+  });
+
+  const analyzeLimiter = rateLimit({
+    windowMs: options.rateLimitWindowMs ?? 15 * 60 * 1000,
+    limit: options.rateLimitMax ?? (Number(process.env.RATE_LIMIT_MAX) || 20),
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: Boolean(trustProxy) },
+    message: { error: "Too many requests. Please try again later." },
+  });
+
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok", gemini: !!process.env.GEMINI_API_KEY });
+  });
+
+  app.post("/api/analyze", analyzeLimiter, async (req, res) => {
+    try {
     const validation = validateAnalyzeBody(req.body);
     if (validation.error) {
       return res.status(400).json({ error: validation.error });
@@ -169,6 +218,12 @@ Return only a valid JSON health report. No markdown fences, no explanation.`;
     res.status(500).json({ error: err.message });
   }
 });
+
+  return app;
+}
+
+const app = createApp();
+app.createApp = createApp;
 
 const PORT = process.env.PORT || 5000;
 if (require.main === module) {
