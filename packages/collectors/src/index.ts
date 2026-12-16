@@ -7,6 +7,8 @@ import type {
   EvidenceRecord,
 } from "@nightlamp/shared";
 
+export * from "./dependency.js";
+
 export function createNotCheckedOutput(
   collector: CollectorType,
   summary: string
