@@ -159,6 +159,7 @@ function requestWithPinnedIp(parsedUrl, pinned, options) {
     headers = {},
     timeoutMs = 5000,
     maxBytes = 256 * 1024,
+    readBody = true,
     httpLib = http,
     httpsLib = https,
   } = options;
@@ -199,6 +200,12 @@ function requestWithPinnedIp(parsedUrl, pinned, options) {
         if ([301, 302, 303, 307, 308].includes(status) && location) {
           res.resume();
           return finish(null, { status, location, headers: res.headers, text: "" });
+        }
+
+        if (!readBody) {
+          finish(null, { status, location: null, headers: res.headers, text: "" });
+          res.destroy();
+          return;
         }
 
         const chunks = [];

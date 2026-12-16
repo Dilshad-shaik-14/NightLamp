@@ -136,6 +136,7 @@ function createApp(options = {}) {
   });
 
   const fetchImpl = options.geminiFetch || globalThis.fetch;
+  const safeFetchImpl = options.safeFetchImpl || safeFetch;
   const geminiTimeoutMs = options.geminiTimeoutMs ?? 15000;
 
   app.post("/api/analyze", analyzeLimiter, async (req, res) => {
@@ -156,23 +157,23 @@ function createApp(options = {}) {
       return res.status(503).json({ error: "Gemini API key is not configured on the server." });
     }
 
-    // 1. Ping the URL (SSRF-safe, pinned IP, manual redirect validation)
+    // 1. Ping the URL (SSRF-safe, pinned IP, manual redirect validation, status-only)
     let urlStatus = "";
     if (url) {
       try {
         const start = Date.now();
-        const ping = await safeFetch(url, { timeoutMs: 5000, maxRedirects: 3 });
+        const ping = await safeFetchImpl(url, { timeoutMs: 5000, maxRedirects: 3, readBody: false });
         urlStatus = `URL responded with HTTP ${ping.status} in ~${Date.now() - start}ms`;
       } catch (e) {
         urlStatus = `URL is unreachable: ${e.message}`;
       }
     }
 
-    // 2. Read GitHub package.json (SSRF-safe, strict github.com host, HEAD branch)
+    // 2. Read GitHub package.json (SSRF-safe, strict github.com host, HEAD branch, 256KB body limit)
     let packageJsonData = "";
     if (rawPackageJsonUrl) {
       try {
-        const pkgRes = await safeFetch(rawPackageJsonUrl, { timeoutMs: 5000, maxRedirects: 3 });
+        const pkgRes = await safeFetchImpl(rawPackageJsonUrl, { timeoutMs: 5000, maxRedirects: 3 });
         if (pkgRes.status >= 200 && pkgRes.status < 300) {
           packageJsonData = pkgRes.text.slice(0, 3000);
         }

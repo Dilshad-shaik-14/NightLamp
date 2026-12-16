@@ -286,3 +286,108 @@ test("resolveAndValidateHost rejects if any returned DNS record is private", asy
   const res = validateAnalyzeBody({ url: "https://example.com" });
   assert.equal(res.error, null);
 });
+
+test("safeFetch with readBody=false succeeds on >256KB pages without downloading body, while readBody=true enforces maxBytes", async () => {
+  let reqDestroyed = false;
+  const largeBodyTransport = {
+    request(_reqOptions, onResponse) {
+      const req = new EventEmitter();
+      req.destroy = () => {
+        reqDestroyed = true;
+      };
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = { "content-type": "text/html" };
+        res.destroy = () => {
+          reqDestroyed = true;
+        };
+        res.resume = () => {};
+        onResponse(res);
+        // Simulate a 300 KB response body
+        res.emit("data", Buffer.alloc(300 * 1024, "a"));
+        res.emit("end");
+      };
+      return req;
+    },
+  };
+
+  // Default (readBody=true, e.g., package.json): throws on >256KB
+  await assert.rejects(
+    () =>
+      safeFetch("http://public.example/package.json", {
+        dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        httpLib: largeBodyTransport,
+      }),
+    /maximum allowed size/i
+  );
+
+  // URL status ping (readBody=false): succeeds on >256KB and skips downloading body
+  reqDestroyed = false;
+  const statusOnly = await safeFetch("http://public.example/large-page", {
+    readBody: false,
+    dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    httpLib: largeBodyTransport,
+  });
+  assert.equal(statusOnly.status, 200);
+  assert.equal(statusOnly.text, "");
+  assert.equal(reqDestroyed, true);
+});
+
+test("POST /api/analyze treats a >256KB target URL as reachable (uses readBody=false)", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-placeholder-key";
+
+  const seenCalls = [];
+  let sentUserPrompt = "";
+  const apiApp = app.createApp({
+    safeFetchImpl: async (targetUrl, opts) => {
+      seenCalls.push({ targetUrl, opts });
+      if (opts && opts.readBody === false) {
+        return { status: 200, headers: {}, text: "", url: targetUrl };
+      }
+      throw new SsrfError("Response exceeded maximum allowed size.");
+    },
+    geminiFetch: async (_url, init) => {
+      sentUserPrompt = JSON.parse(init.body).contents[0].parts[0].text;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      app_name: "Large Site",
+                      overall_status: "healthy",
+                      modules: [],
+                      summary: "OK",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+
+  const { server, baseUrl } = await startLocalServer(apiApp);
+  try {
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://large-site.example" }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seenCalls[0].opts.readBody, false);
+    assert.match(sentUserPrompt, /URL STATUS: URL responded with HTTP 200/);
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
