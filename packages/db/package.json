@@ -1,0 +1,29 @@
+{
+  "name": "@nightlamp/db",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate": "node dist/cli-migrate.js",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@nightlamp/shared": "*",
+    "dotenv": "^17.4.2",
+    "pg": "^8.23.1",
+    "pg-boss": "^12.42.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

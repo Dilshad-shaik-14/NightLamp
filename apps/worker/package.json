@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@nightlamp/collectors": "*",
+    "@nightlamp/db": "*",
     "@nightlamp/rules": "*",
     "@nightlamp/shared": "*"
   }
