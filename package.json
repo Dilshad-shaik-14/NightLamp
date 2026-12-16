@@ -1,0 +1,24 @@
+{
+  "name": "nightlamp",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "test": "npm test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.2.1",
+    "globals": "^17.5.0",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
