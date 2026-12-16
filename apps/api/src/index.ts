@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { attachDatabasePool, waitUntil } from "@vercel/functions";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import { rateLimit } from "express-rate-limit";
@@ -16,6 +17,7 @@ import {
   redactDatabaseSecret,
   ScanRepository,
 } from "@nightlamp/db";
+import { processScanJob } from "@nightlamp/worker";
 
 const UuidSchema = z.string().uuid();
 
@@ -108,6 +110,44 @@ function stageForReport(report: ScanReport): { stage: string; message: string } 
   return { stage: "failed", message: report.scan.error || "Scan failed." };
 }
 
+export function shouldUseInlineWorker(): boolean {
+  const raw = process.env.INLINE_SCAN_WORKER?.trim().toLowerCase();
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return Boolean(process.env.VERCEL);
+}
+
+export type WorkerRepositoryPort = Pick<
+  ScanRepository,
+  "getScanInput" | "markScanRunning" | "saveScanResults" | "markScanFailed"
+>;
+
+export interface InlineWorkerOptions {
+  scheduleBackground?: (promise: Promise<unknown>) => void;
+  runScan?: typeof processScanJob;
+}
+
+/**
+ * Schedules a scan directly inside the serverless invocation lifecycle (`waitUntil`)
+ * when running all-in-one on Vercel without a separate worker container.
+ */
+export function createInlineEnqueueScan(
+  repository: WorkerRepositoryPort,
+  options: InlineWorkerOptions = {}
+): (scanId: string) => Promise<string | null> {
+  const scheduleBackground = options.scheduleBackground ?? ((p) => waitUntil(p));
+  const runScan = options.runScan ?? processScanJob;
+
+  return async (scanId: string) => {
+    const work = runScan(scanId, { repository }).catch((err) => {
+      const msg = err instanceof Error ? redactDatabaseSecret(err.message) : "Inline scan failed";
+      console.error("Inline scan execution error:", msg);
+    });
+    scheduleBackground(work);
+    return "inline";
+  };
+}
+
 export function createLazyRuntimeDeps(): () => Promise<RuntimeScanDeps | null> {
   let cachedPromise: Promise<RuntimeScanDeps | null> | null = null;
 
@@ -120,8 +160,19 @@ export function createLazyRuntimeDeps(): () => Promise<RuntimeScanDeps | null> {
       cachedPromise = (async () => {
         const databaseUrl = getDatabaseUrl();
         const pool = createDbPool(databaseUrl);
-        const boss = createJobQueue(databaseUrl);
+        if (process.env.VERCEL) {
+          attachDatabasePool(pool);
+        }
         const repository = new ScanRepository(pool);
+
+        if (shouldUseInlineWorker()) {
+          return {
+            repository,
+            enqueueScan: createInlineEnqueueScan(repository),
+          };
+        }
+
+        const boss = createJobQueue(databaseUrl);
         await boss.start();
         return {
           repository,

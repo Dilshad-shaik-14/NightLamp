@@ -12,11 +12,13 @@ test("vercel.json and api/index.js route Nightlamp v2 web and API", async () => 
   const vercelConfig = JSON.parse(vercelRaw) as {
     buildCommand?: string;
     outputDirectory?: string;
+    functions?: Record<string, { maxDuration?: number }>;
     rewrites?: Array<{ source?: string; destination?: string }>;
   };
 
   assert.equal(vercelConfig.buildCommand, "npm run build");
   assert.equal(vercelConfig.outputDirectory, "apps/web/dist");
+  assert.equal(vercelConfig.functions?.["api/index.js"]?.maxDuration, 60);
   assert.ok(
     vercelConfig.rewrites?.some(
       (r) => r.source === "/api/(.*)" && r.destination === "/api"

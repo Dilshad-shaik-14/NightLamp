@@ -13,6 +13,8 @@
   "dependencies": {
     "@nightlamp/db": "*",
     "@nightlamp/shared": "*",
+    "@nightlamp/worker": "*",
+    "@vercel/functions": "^4.0.1",
     "cors": "^2.8.6",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.6",

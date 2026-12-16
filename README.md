@@ -167,7 +167,8 @@ When `GEMINI_API_KEY` is configured on the worker, `@nightlamp/explainer` sends 
 | Variable | Process | Required | Description |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | API, Worker, DB migrate | Yes | PostgreSQL / Neon connection string (kept untracked in `.env` or host secrets) |
-| `GEMINI_API_KEY` | Worker | No | Google AI Studio key; when omitted, findings use deterministic templates |
+| `GEMINI_API_KEY` | Worker / Vercel API | No | Google AI Studio key; when omitted, findings use deterministic templates |
+| `INLINE_SCAN_WORKER` | API | No | Set automatically when `VERCEL` is present to run scans via `waitUntil`; set `false` to require external `apps/worker` (`pg-boss`) |
 | `PORT` | API | No | HTTP port for local API server (Default: `5001`) |
 | `ALLOWED_ORIGINS` | API | No | Comma-separated CORS allow-list (Default: `http://localhost:5173`; Vercel deployment & same-origin URLs are added automatically when `VERCEL` is set) |
 | `RATE_LIMIT_MAX` | API | No | Max `POST /api/v2/scans` requests per 15-minute IP window (Default: `20`) |
@@ -175,11 +176,11 @@ When `GEMINI_API_KEY` is configured on the worker, `@nightlamp/explainer` sends 
 
 ---
 
-## Deployment Architecture (Vercel + Neon + Node Worker)
+## Deployment Architecture (All-in-One on Vercel + Neon)
 
 1. **Database ([Neon](https://neon.tech)):** Provision a Neon PostgreSQL database and run `DATABASE_URL=... npm run migrate --workspace=@nightlamp/db`.
-2. **Web + API ([Vercel](https://vercel.com)):** Connect the repository root on Vercel. [vercel.json](vercel.json) runs `npm run build`, serves `apps/web/dist`, and routes `/api/(.*)` to [api/index.js](api/index.js). Configure `DATABASE_URL` (and optionally `ALLOWED_ORIGINS` / `RATE_LIMIT_MAX`) in Vercel Project Environment Variables.
-3. **Background Worker (`apps/worker`):** Vercel Serverless Functions cannot run a long-lived `pg-boss` worker loop or unbounded SSE connections. Run `npm ci && npm run build && npm start --workspace=@nightlamp/worker` on a persistent Node worker host (such as Render, Railway, or Fly.io) pointed at the same `DATABASE_URL` and optional `GEMINI_API_KEY` so queued scans are picked up and completed.
+2. **Web + API + Inline Scan Execution ([Vercel](https://vercel.com)):** Connect the repository root on Vercel (`Root Directory: ./`). [vercel.json](vercel.json) runs `npm run build`, serves `apps/web/dist`, and routes `/api/(.*)` to [api/index.js](api/index.js) with `maxDuration: 60`. Add `DATABASE_URL` (and optional `GEMINI_API_KEY`) in Vercel Project Environment Variables. On Vercel, `POST /api/v2/scans` triggers `processScanJob` in the background using `@vercel/functions` `waitUntil()`, and the frontend automatically falls back to polling if the SSE connection closes early.
+3. **Optional Dedicated Worker (`apps/worker`):** For long-running queues or automatic `pg-boss` retries outside serverless, set `INLINE_SCAN_WORKER=false` on the API and run `npm start --workspace=@nightlamp/worker` on Render, Railway, or Fly.io against the same Neon `DATABASE_URL`.
 
 ---
 

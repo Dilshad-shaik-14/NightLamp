@@ -4,7 +4,9 @@ import http from "node:http";
 import type { ScanReport } from "@nightlamp/shared";
 import {
   createApiApp,
+  createInlineEnqueueScan,
   createServerlessApiApp,
+  shouldUseInlineWorker,
   type ApiDependencies,
 } from "../src/index.js";
 
@@ -302,4 +304,59 @@ test("createServerlessApiApp returns health 200 and clean 503 when DATABASE_URL 
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("shouldUseInlineWorker enables inline execution on Vercel unless overridden", () => {
+  const prevVercel = process.env.VERCEL;
+  const prevInline = process.env.INLINE_SCAN_WORKER;
+
+  try {
+    delete process.env.VERCEL;
+    delete process.env.INLINE_SCAN_WORKER;
+    assert.equal(shouldUseInlineWorker(), false);
+
+    process.env.VERCEL = "1";
+    assert.equal(shouldUseInlineWorker(), true);
+
+    process.env.INLINE_SCAN_WORKER = "false";
+    assert.equal(shouldUseInlineWorker(), false);
+
+    delete process.env.VERCEL;
+    process.env.INLINE_SCAN_WORKER = "true";
+    assert.equal(shouldUseInlineWorker(), true);
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevInline === undefined) delete process.env.INLINE_SCAN_WORKER;
+    else process.env.INLINE_SCAN_WORKER = prevInline;
+  }
+});
+
+test("createInlineEnqueueScan schedules background scan execution via waitUntil hook", async () => {
+  const scheduled: Promise<unknown>[] = [];
+  const ranScanIds: string[] = [];
+
+  const stubRepo = {
+    async getScanInput() {
+      return null;
+    },
+    async markScanRunning() {},
+    async saveScanResults() {},
+    async markScanFailed() {},
+  };
+
+  const enqueue = createInlineEnqueueScan(stubRepo, {
+    scheduleBackground: (promise) => {
+      scheduled.push(promise);
+    },
+    runScan: async (scanId) => {
+      ranScanIds.push(scanId);
+    },
+  });
+
+  const result = await enqueue(SCAN_ID);
+  assert.equal(result, "inline");
+  assert.equal(scheduled.length, 1);
+  await Promise.all(scheduled);
+  assert.deepEqual(ranScanIds, [SCAN_ID]);
 });
