@@ -3,6 +3,7 @@ require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 const express = require("express");
 const cors = require("cors");
 const { validateAnalyzeBody } = require("./lib/validation");
+const { safeFetch } = require("./lib/ssrf");
 
 const app = express();
 app.use(cors());
@@ -65,36 +66,35 @@ app.post("/api/analyze", async (req, res) => {
       return res.status(400).json({ error: validation.error });
     }
 
-    const { url, repo, logs: safeLogs, model: requestedModel } = validation.data;
+    const { url, repo, rawPackageJsonUrl, logs: safeLogs, model: requestedModel } = validation.data;
     const { apiKey } = req.body;
 
     const key = apiKey || process.env.GEMINI_API_KEY;
     if (!key) return res.status(400).json({ error: "NO_KEY" });
 
-    // 1. Ping the URL
+    // 1. Ping the URL (SSRF-safe, pinned IP, manual redirect validation)
     let urlStatus = "";
     if (url) {
       try {
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(), 5000);
         const start = Date.now();
-        const ping = await fetch(url, { signal: controller.signal });
+        const ping = await safeFetch(url, { timeoutMs: 5000, maxRedirects: 3 });
         urlStatus = `URL responded with HTTP ${ping.status} in ~${Date.now() - start}ms`;
       } catch (e) {
         urlStatus = `URL is unreachable: ${e.message}`;
       }
     }
 
-    // 2. Read GitHub package.json
+    // 2. Read GitHub package.json (SSRF-safe, strict github.com host, HEAD branch)
     let packageJsonData = "";
-    if (repo) {
+    if (rawPackageJsonUrl) {
       try {
-        const raw = repo
-          .replace("github.com", "raw.githubusercontent.com")
-          .replace(/\/$/, "") + "/main/package.json";
-        const pkgRes = await fetch(raw);
-        if (pkgRes.ok) packageJsonData = (await pkgRes.text()).slice(0, 3000);
-      } catch (e) {}
+        const pkgRes = await safeFetch(rawPackageJsonUrl, { timeoutMs: 5000, maxRedirects: 3 });
+        if (pkgRes.status >= 200 && pkgRes.status < 300) {
+          packageJsonData = pkgRes.text.slice(0, 3000);
+        }
+      } catch {
+        // Ignore unreachable/missing package.json cleanly
+      }
     }
 
     const userMessage = `ANALYZE THIS APP:
