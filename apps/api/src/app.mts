@@ -22,7 +22,7 @@ const UuidSchema = z.string().uuid();
 
 export type ScanRepositoryPort = Pick<
   ScanRepository,
-  "createScan" | "getScanReport" | "listRecentScans"
+  "createScan" | "getScanReport"
 >;
 
 export interface RuntimeScanDeps {
@@ -257,29 +257,6 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
       return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
     }
     return res.status(200).json({ valid: true, input: parsed.data });
-  });
-
-  app.get("/api/v2/scans", async (_req, res) => {
-    let runtime: Partial<RuntimeScanDeps>;
-    try {
-      runtime = await getRuntimeDeps();
-    } catch (err) {
-      const msg = err instanceof Error ? redactDatabaseSecret(err.message) : "Database unavailable";
-      console.error("Database connection error:", msg);
-      return res.status(503).json({ error: "Database is unavailable." });
-    }
-
-    if (!runtime.repository) {
-      return res.status(503).json({ error: "Database is not configured." });
-    }
-    try {
-      const scans = await runtime.repository.listRecentScans(20);
-      return res.status(200).json({ scans });
-    } catch (err) {
-      const msg = err instanceof Error ? redactDatabaseSecret(err.message) : "Failed to list scans";
-      console.error("Failed to list scans:", msg);
-      return res.status(500).json({ error: "Failed to list scans." });
-    }
   });
 
   app.post("/api/v2/scans", scanLimiter, async (req, res) => {

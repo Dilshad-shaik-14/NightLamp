@@ -37,6 +37,37 @@ test("App.jsx uses v2 APIs, displays real health/evidence/not-checked states, an
   assert.match(appSource, /CHECK_COVERAGE/);
   assert.match(appSource, /NOT CHECKED/);
   assert.match(appSource, /EVIDENCE_LINKED/);
+  assert.doesNotMatch(appSource, /fetchRecentScans/);
+});
+
+test("recent scans are stored in browser localStorage rather than fetched from a shared endpoint", async () => {
+  const v2Api = await import("../src/v2Api.js");
+  assert.equal("fetchRecentScans" in v2Api, false);
+  assert.equal(typeof v2Api.loadLocalRecentScans, "function");
+  assert.equal(typeof v2Api.saveLocalRecentScan, "function");
+
+  const backing = new Map();
+  const mockStorage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => backing.set(k, String(v)),
+  };
+
+  // Corrupted storage falls back safely to empty list
+  mockStorage.setItem("nightlamp_recent_scans", "{broken-json");
+  assert.deepEqual(v2Api.loadLocalRecentScans(mockStorage), []);
+
+  const first = v2Api.saveLocalRecentScan(
+    { id: "11111111-1111-4111-8111-111111111111", label: "github.com/org/a", status: "queued" },
+    mockStorage
+  );
+  assert.equal(first.length, 1);
+
+  const updated = v2Api.saveLocalRecentScan(
+    { id: "11111111-1111-4111-8111-111111111111", label: "github.com/org/a", status: "completed" },
+    mockStorage
+  );
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].status, "completed");
 });
 
 test("Vite dev server proxies /api/v2 to v2 API and /api to legacy backend", async () => {

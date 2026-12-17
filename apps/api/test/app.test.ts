@@ -117,7 +117,7 @@ test("POST /api/v2/scans creates scan, enqueues job, and returns 202", async () 
   }
 });
 
-test("GET /api/v2/scans and GET /api/v2/scans/:id return history and report", async () => {
+test("GET /api/v2/scans is disabled (404) while GET /api/v2/scans/:id returns report", async () => {
   const sampleReport = makeReport("completed");
 
   const { server, baseUrl } = await startServer({
@@ -128,17 +128,12 @@ test("GET /api/v2/scans and GET /api/v2/scans/:id return history and report", as
       async getScanReport(id) {
         return id === SCAN_ID ? sampleReport : null;
       },
-      async listRecentScans() {
-        return [sampleReport.scan];
-      },
     },
   });
 
   try {
     const listRes = await fetch(`${baseUrl}/api/v2/scans`);
-    assert.equal(listRes.status, 200);
-    const listBody = (await listRes.json()) as { scans: unknown[] };
-    assert.equal(listBody.scans.length, 1);
+    assert.equal(listRes.status, 404);
 
     const badId = await fetch(`${baseUrl}/api/v2/scans/not-a-uuid`);
     assert.equal(badId.status, 400);
@@ -295,7 +290,7 @@ test("createServerlessApiApp returns health 200 and clean 503 when DATABASE_URL 
     const healthJson = (await health.json()) as { databaseConfigured: boolean };
     assert.equal(healthJson.databaseConfigured, false);
 
-    const scans = await fetch(`${baseUrl}/api/v2/scans`);
+    const scans = await fetch(`${baseUrl}/api/v2/scans/${SCAN_ID}`);
     assert.equal(scans.status, 503);
     assert.deepEqual(await scans.json(), { error: "Database is not configured." });
   } finally {

@@ -4,9 +4,10 @@ import LineWaves from "./LineWaves";
 import Shuffle from "./Shuffle";
 import { initialScanState, scanReducer } from "./scanState";
 import {
-  fetchRecentScans,
   fetchScanReport,
   fetchV2Health,
+  loadLocalRecentScans,
+  saveLocalRecentScan,
   startV2Scan,
   waitForScanCompletion,
 } from "./v2Api";
@@ -523,7 +524,7 @@ export default function App() {
   const [repoUrl, setRepoUrl] = useState("");
   const [logs, setLogs] = useState("");
   const [apiHealthy, setApiHealthy] = useState(null);
-  const [recentScans, setRecentScans] = useState([]);
+  const [recentScans, setRecentScans] = useState(() => loadLocalRecentScans());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -536,24 +537,33 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (screen !== "input") return;
-    fetchRecentScans().then((scans) => {
-      if (mountedRef.current) setRecentScans(scans);
-    });
-  }, [screen]);
-
   const runDiagnostic = async () => {
     if (!url.trim() && !repoUrl.trim() && !logs.trim()) return;
+    const scanLabel = repoUrl.trim() || url.trim() || "Log scan";
     dispatch({ type: "SCAN_START" });
 
     try {
       const queued = await startV2Scan({ url, repoUrl, logs });
+      setRecentScans(
+        saveLocalRecentScan({
+          id: queued.scanId,
+          label: scanLabel,
+          status: queued.status,
+        })
+      );
       dispatch({ type: "SCAN_PROGRESS", message: "SCAN QUEUED FOR WORKER..." });
       await waitForScanCompletion(queued.scanId, (event) => {
         dispatch({ type: "SCAN_PROGRESS", message: event.message.toUpperCase() });
       });
       const fullReport = await fetchScanReport(queued.scanId);
+      setRecentScans(
+        saveLocalRecentScan({
+          id: fullReport.scan.id,
+          label: fullReport.scan.repoUrl || fullReport.scan.url || scanLabel,
+          status: fullReport.scan.status,
+          createdAt: fullReport.scan.createdAt,
+        })
+      );
       dispatch({ type: "SCAN_SUCCESS", report: fullReport });
     } catch (err) {
       dispatch({
@@ -567,6 +577,14 @@ export default function App() {
     dispatch({ type: "SCAN_START" });
     try {
       const fullReport = await fetchScanReport(scanId);
+      setRecentScans(
+        saveLocalRecentScan({
+          id: fullReport.scan.id,
+          label: fullReport.scan.repoUrl || fullReport.scan.url || "Log scan",
+          status: fullReport.scan.status,
+          createdAt: fullReport.scan.createdAt,
+        })
+      );
       dispatch({ type: "SCAN_SUCCESS", report: fullReport });
     } catch (err) {
       dispatch({
@@ -706,7 +724,7 @@ export default function App() {
                           justifyContent: "space-between",
                         }}
                       >
-                        <span>{scan.repoUrl || scan.url || "Log scan"}</span>
+                        <span>{scan.label || scan.repoUrl || scan.url || "Log scan"}</span>
                         <span style={{ color: "var(--text-secondary)" }}>{scan.status.toUpperCase()}</span>
                       </button>
                     ))}

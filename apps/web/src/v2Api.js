@@ -9,11 +9,52 @@ export async function fetchV2Health() {
   }
 }
 
-export async function fetchRecentScans() {
-  const res = await fetch("/api/v2/scans");
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => ({}));
-  return Array.isArray(data.scans) ? data.scans : [];
+export const RECENT_SCANS_STORAGE_KEY = "nightlamp_recent_scans";
+const MAX_LOCAL_RECENT_SCANS = 5;
+
+function getDefaultStorage() {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalRecentScans(storage = getDefaultStorage()) {
+  if (!storage || typeof storage.getItem !== "function") return [];
+  try {
+    const raw = storage.getItem(RECENT_SCANS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.id === "string" && typeof item.label === "string")
+      .slice(0, MAX_LOCAL_RECENT_SCANS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalRecentScan(entry, storage = getDefaultStorage()) {
+  const existing = loadLocalRecentScans(storage);
+  const next = [
+    {
+      id: entry.id,
+      label: entry.label || "Log scan",
+      status: entry.status || "queued",
+      createdAt: entry.createdAt || new Date().toISOString(),
+    },
+    ...existing.filter((item) => item.id !== entry.id),
+  ].slice(0, MAX_LOCAL_RECENT_SCANS);
+
+  if (storage && typeof storage.setItem === "function") {
+    try {
+      storage.setItem(RECENT_SCANS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or private-mode write errors
+    }
+  }
+  return next;
 }
 
 export async function startV2Scan(payload) {

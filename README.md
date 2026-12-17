@@ -144,7 +144,6 @@ npm run benchmark
 - `GET /api/v2/health` — Returns `{ status: "ok", version: "2.0.0", databaseConfigured: boolean }`
 - `POST /api/v2/scans/validate` — Validates `{ url, repoUrl, logs }` with `CreateScanInputSchema`
 - `POST /api/v2/scans` — Rate-limited scan submission (`202 Accepted` with `{ scanId, status: "queued" }`)
-- `GET /api/v2/scans` — Lists up to 20 recent scans
 - `GET /api/v2/scans/:id` — Returns full `ScanReport` (`scan`, `evidence`, `findings`)
 - `GET /api/v2/scans/:id/events` — Server-Sent Events (`event: progress`) stream of scan stage transitions
 
