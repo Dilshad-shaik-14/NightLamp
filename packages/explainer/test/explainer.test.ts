@@ -132,3 +132,45 @@ test("explainFinding falls back to template text on invalid JSON, schema failure
   assert.equal(timedOut.aiGenerated, false);
   assert.deepEqual(timedOut.remediation, sampleFinding.templateRemediation);
 });
+
+test("explainFinding handles oversized evidence payloads (>3000 chars) without throwing JSON slice SyntaxError", async () => {
+  const largeEvidence: EvidenceRecord[] = [
+    {
+      id: EVIDENCE_ID,
+      collector: "dependency",
+      status: "checked",
+      summary: "Found vulnerabilities across many packages",
+      data: {
+        longPayload: "Bearer secret_token_abc ".repeat(200),
+      },
+    },
+  ];
+
+  const result = await explainFinding(sampleFinding, largeEvidence, {
+    apiKey: "placeholder-key",
+    models: ["gemini-3.6-flash"],
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      explanation: "Detected a large dependency payload issue cleanly.",
+                      remediation: ["Upgrade affected dependencies."],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      ),
+  });
+
+  assert.equal(result.aiGenerated, true);
+  assert.match(result.explanation, /large dependency payload/);
+});

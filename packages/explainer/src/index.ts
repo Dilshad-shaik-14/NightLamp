@@ -51,6 +51,20 @@ function fallbackFor(finding: DraftFinding): ExplainedFinding {
   };
 }
 
+function redactJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 8) return "[TRUNCATED]";
+  if (typeof value === "string") return redactLogText(value);
+  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactJsonValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 function buildSafePromptPayload(finding: DraftFinding, linkedEvidence: EvidenceRecord[]): string {
   const safeFinding = {
     ruleId: finding.ruleId,
@@ -64,10 +78,7 @@ function buildSafePromptPayload(finding: DraftFinding, linkedEvidence: EvidenceR
     collector: e.collector,
     status: e.status,
     summary: redactLogText(e.summary),
-    data: JSON.parse(redactLogText(JSON.stringify(e.data).slice(0, 3000))) as Record<
-      string,
-      unknown
-    >,
+    dataPreview: redactLogText(JSON.stringify(redactJsonValue(e.data ?? {}))).slice(0, 3000),
   }));
 
   return `Explain this finding and how to fix it.\n<EVIDENCE_DATA>\n${JSON.stringify(
@@ -96,7 +107,13 @@ export async function explainFinding(
   const timeoutMs = options.timeoutMs ?? 8000;
   const models = options.models ?? DEFAULT_MODELS;
   const linkedEvidence = allEvidence.filter((e) => finding.evidenceIds.includes(e.id));
-  const promptText = buildSafePromptPayload(finding, linkedEvidence);
+
+  let promptText: string;
+  try {
+    promptText = buildSafePromptPayload(finding, linkedEvidence);
+  } catch {
+    return fallbackFor(finding);
+  }
 
   for (const model of models) {
     const controller = new AbortController();
