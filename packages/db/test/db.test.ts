@@ -152,7 +152,197 @@ test("ScanRepository.createScan redacts secrets in logs and URLs before INSERT",
   assert.equal(scan.url, "https://example.com/hook?token=REDACTED&mode=test");
 });
 
+test("ScanRepository.getScanReport expires stuck scans over 120s while keeping 75s scans running", async () => {
+  const recentRunningRow = {
+    id: randomUUID(),
+    project_id: null,
+    status: "running",
+    overall_status: null,
+    url: "https://example.com",
+    repo_url: null,
+    ai_available: false,
+    error: null,
+    created_at: new Date(Date.now() - 80_000).toISOString(),
+    started_at: new Date(Date.now() - 75_000).toISOString(),
+    completed_at: null,
+  };
+
+  let updateCalledForRecent = false;
+  const recentPool = {
+    async query<T>(sql: string) {
+      if (sql.includes("UPDATE scans")) {
+        updateCalledForRecent = true;
+      }
+      if (sql.includes("FROM scans WHERE id")) {
+        return { rows: [recentRunningRow] as unknown as T[], rowCount: 1 };
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    },
+    async connect() {
+      throw new Error("not used");
+    },
+    async end() {},
+  };
+
+  const recentRepo = new ScanRepository(recentPool);
+  const recentReport = await recentRepo.getScanReport(recentRunningRow.id);
+  assert.ok(recentReport);
+  assert.equal(recentReport.scan.status, "running");
+  assert.equal(updateCalledForRecent, false);
+
+  const staleScanId = randomUUID();
+  const staleRunningRow = {
+    id: staleScanId,
+    project_id: null,
+    status: "running",
+    overall_status: null,
+    url: "https://example.com",
+    repo_url: null,
+    ai_available: false,
+    error: null,
+    created_at: new Date(Date.now() - 130_000).toISOString(),
+    started_at: new Date(Date.now() - 125_000).toISOString(),
+    completed_at: null,
+  };
+  const expiredRow = {
+    ...staleRunningRow,
+    status: "failed",
+    error: "Scan timed out before finishing.",
+    completed_at: new Date().toISOString(),
+  };
+
+  let updateSql = "";
+  const stalePool = {
+    async query<T>(sql: string) {
+      if (sql.includes("UPDATE scans")) {
+        updateSql = sql;
+        return { rows: [expiredRow] as unknown as T[], rowCount: 1 };
+      }
+      if (sql.includes("FROM scans WHERE id")) {
+        return { rows: [staleRunningRow] as unknown as T[], rowCount: 1 };
+      }
+      return { rows: [] as T[], rowCount: 0 };
+    },
+    async connect() {
+      throw new Error("not used");
+    },
+    async end() {},
+  };
+
+  const staleRepo = new ScanRepository(stalePool);
+  const staleReport = await staleRepo.getScanReport(staleScanId);
+  assert.ok(staleReport);
+  assert.match(updateSql, /status IN \('queued', 'running'\)/);
+  assert.equal(staleReport.scan.status, "failed");
+  assert.equal(staleReport.scan.error, "Scan timed out before finishing.");
+});
+
+test("ScanRepository prevents failed scans from flipping to completed and locks terminal writes", async () => {
+  const queries: string[] = [];
+  const client: DbClient = {
+    async query<T>(sql: string) {
+      queries.push(sql);
+      if (sql.includes("UPDATE scans") && sql.includes("status = 'completed'")) {
+        return { rows: [] as T[], rowCount: 0 };
+      }
+      return { rows: [] as T[], rowCount: 1 };
+    },
+  };
+  const pool = {
+    async query<T>(sql: string) {
+      queries.push(sql);
+      return { rows: [] as T[], rowCount: 0 };
+    },
+    async connect() {
+      return { ...client, release() {} };
+    },
+    async end() {},
+  };
+
+  const repo = new ScanRepository(pool);
+  await repo.markScanRunning(randomUUID());
+  await repo.markScanFailed(randomUUID(), "boom");
+
+  const runningUpdate = queries.find((q) => q.includes("status = 'running'"));
+  const failedUpdate = queries.find((q) => q.includes("status = 'failed'"));
+  assert.match(runningUpdate ?? "", /status = 'queued'/);
+  assert.match(failedUpdate ?? "", /status IN \('queued', 'running'\)/);
+
+  await assert.rejects(
+    () =>
+      repo.saveScanResults({
+        scanId: randomUUID(),
+        overallStatus: "healthy",
+        aiAvailable: false,
+        evidence: [],
+        findings: [],
+      }),
+    /terminal state/i
+  );
+  assert.ok(queries.includes("ROLLBACK"));
+});
+
 const liveDbUrl = process.env.DATABASE_URL?.trim();
+test(
+  "Live PostgreSQL integration: timed-out scan cannot flip back to completed",
+  { skip: !liveDbUrl },
+  async () => {
+    const pool = new Pool({ connectionString: liveDbUrl });
+    let scanId: string | null = null;
+    try {
+      await runMigrations(pool, migrationsDir);
+      const repo = new ScanRepository(pool);
+      const created = await repo.createScan({
+        url: "https://example.com",
+        repoUrl: null,
+        logs: "",
+      });
+      scanId = created.id;
+
+      await pool.query(
+        "UPDATE scans SET status = 'running', started_at = now() - interval '130 seconds' WHERE id = $1",
+        [scanId]
+      );
+
+      const timedOutReport = await repo.getScanReport(scanId);
+      assert.ok(timedOutReport);
+      assert.equal(timedOutReport.scan.status, "failed");
+      assert.match(timedOutReport.scan.error ?? "", /timed out/i);
+
+      await assert.rejects(
+        () =>
+          repo.saveScanResults({
+            scanId: scanId!,
+            overallStatus: "healthy",
+            aiAvailable: false,
+            evidence: [
+              {
+                id: randomUUID(),
+                collector: "http_tls",
+                status: "checked",
+                summary: "Late completion attempt",
+                data: {},
+              },
+            ],
+            findings: [],
+          }),
+        /terminal state/i
+      );
+
+      await repo.markScanRunning(scanId);
+      const finalReport = await repo.getScanReport(scanId);
+      assert.ok(finalReport);
+      assert.equal(finalReport.scan.status, "failed");
+      assert.equal(finalReport.evidence.length, 0);
+    } finally {
+      if (scanId) {
+        await pool.query("DELETE FROM scans WHERE id = $1", [scanId]).catch(() => {});
+      }
+      await pool.end();
+    }
+  }
+);
+
 test(
   "Live PostgreSQL integration: migrations, ScanRepository, and pg-boss enqueue",
   { skip: !liveDbUrl },
@@ -205,6 +395,12 @@ test(
       assert.equal(report.evidence.length, 1);
       assert.equal(report.findings.length, 1);
       assert.deepEqual(report.findings[0].evidenceIds, [evidenceId]);
+
+      await repo.markScanFailed(created.id, "late failure after completion");
+      const afterFailedAttempt = await repo.getScanReport(created.id);
+      assert.ok(afterFailedAttempt);
+      assert.equal(afterFailedAttempt.scan.status, "completed");
+      assert.equal(afterFailedAttempt.scan.error, null);
 
       await boss.start();
       const jobId = await enqueueScanJob(boss, created.id);

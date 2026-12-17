@@ -93,6 +93,21 @@ export interface SaveScanResultsParams {
   findings: PersistedFindingInput[];
 }
 
+export const DEFAULT_STALE_SCAN_TIMEOUT_MS = 120_000;
+export const STALE_SCAN_TIMEOUT_ERROR = "Scan timed out before finishing.";
+
+export class ScanStateConflictError extends Error {
+  constructor(scanId: string) {
+    super(`Scan '${scanId}' is already in a terminal state.`);
+    this.name = "ScanStateConflictError";
+  }
+}
+
+export interface GetScanReportOptions {
+  staleTimeoutMs?: number;
+  nowFn?: () => number;
+}
+
 export class ScanRepository {
   constructor(private readonly pool: Pick<DbPool, "query" | "connect">) {}
 
@@ -100,7 +115,7 @@ export class ScanRepository {
     const id = randomUUID();
     const safeUrl = redactUrlSecrets(params.url);
     const safeRepoUrl = redactUrlSecrets(params.repoUrl);
-    const safeLogs = redactLogText(params.logs);
+    const safeLogs = redactLogText(params.logs ?? "");
     const res = await this.pool.query<ScanRow>(
       `INSERT INTO scans (id, project_id, status, url, repo_url, logs)
        VALUES ($1, $2, 'queued', $3, $4, $5)
@@ -135,14 +150,14 @@ export class ScanRepository {
 
   async markScanRunning(scanId: string): Promise<void> {
     await this.pool.query(
-      "UPDATE scans SET status = 'running', started_at = now() WHERE id = $1",
+      "UPDATE scans SET status = 'running', started_at = now() WHERE id = $1 AND status = 'queued'",
       [scanId]
     );
   }
 
   async markScanFailed(scanId: string, errorMessage: string): Promise<void> {
     await this.pool.query(
-      "UPDATE scans SET status = 'failed', error = $2, completed_at = now() WHERE id = $1",
+      "UPDATE scans SET status = 'failed', error = $2, completed_at = now() WHERE id = $1 AND status IN ('queued', 'running')",
       [scanId, errorMessage]
     );
   }
@@ -157,6 +172,17 @@ export class ScanRepository {
     const client = await this.pool.connect();
     try {
       await (client as DbClient).query("BEGIN");
+
+      const lockRes = await client.query<{ id: string }>(
+        `UPDATE scans
+         SET status = 'completed', overall_status = $2, ai_available = $3, completed_at = now()
+         WHERE id = $1 AND status IN ('queued', 'running')
+         RETURNING id`,
+        [params.scanId, params.overallStatus, params.aiAvailable]
+      );
+      if ((lockRes.rowCount ?? lockRes.rows.length) === 0) {
+        throw new ScanStateConflictError(params.scanId);
+      }
 
       for (const item of params.evidence) {
         await client.query(
@@ -196,13 +222,6 @@ export class ScanRepository {
         }
       }
 
-      await client.query(
-        `UPDATE scans
-         SET status = 'completed', overall_status = $2, ai_available = $3, completed_at = now()
-         WHERE id = $1`,
-        [params.scanId, params.overallStatus, params.aiAvailable]
-      );
-
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -222,13 +241,42 @@ export class ScanRepository {
     return res.rows.map(mapScanRow);
   }
 
-  async getScanReport(scanId: string): Promise<ScanReport | null> {
+  async getScanReport(scanId: string, options: GetScanReportOptions = {}): Promise<ScanReport | null> {
     const scanRes = await this.pool.query<ScanRow>(
       `SELECT id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at
        FROM scans WHERE id = $1`,
       [scanId]
     );
     if (scanRes.rows.length === 0) return null;
+
+    let scanRow = scanRes.rows[0];
+    if (scanRow.status === "queued" || scanRow.status === "running") {
+      const staleTimeoutMs = options.staleTimeoutMs ?? DEFAULT_STALE_SCAN_TIMEOUT_MS;
+      const nowMs = (options.nowFn ?? Date.now)();
+      const refIso = scanRow.started_at ?? scanRow.created_at;
+      const refMs = Date.parse(String(refIso));
+      if (Number.isFinite(refMs) && nowMs - refMs >= staleTimeoutMs) {
+        const expiredRes = await this.pool.query<ScanRow>(
+          `UPDATE scans
+           SET status = 'failed', error = $2, completed_at = now()
+           WHERE id = $1 AND status IN ('queued', 'running')
+           RETURNING id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at`,
+          [scanId, STALE_SCAN_TIMEOUT_ERROR]
+        );
+        if (expiredRes.rows.length > 0) {
+          scanRow = expiredRes.rows[0];
+        } else {
+          const refreshedRes = await this.pool.query<ScanRow>(
+            `SELECT id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at
+             FROM scans WHERE id = $1`,
+            [scanId]
+          );
+          if (refreshedRes.rows.length > 0) {
+            scanRow = refreshedRes.rows[0];
+          }
+        }
+      }
+    }
 
     const evidenceRes = await this.pool.query<EvidenceRow>(
       `SELECT id, scan_id, collector, status, summary, data, created_at
@@ -248,7 +296,7 @@ export class ScanRepository {
     );
 
     return {
-      scan: mapScanRow(scanRes.rows[0]),
+      scan: mapScanRow(scanRow),
       evidence: evidenceRes.rows.map((row) => ({
         id: row.id,
         scanId: row.scan_id,
