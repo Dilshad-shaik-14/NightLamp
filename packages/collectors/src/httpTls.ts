@@ -2,7 +2,12 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import type { Collector, CollectorInput, CollectorOutput } from "@nightlamp/shared";
+import {
+  redactUrlSecrets,
+  type Collector,
+  type CollectorInput,
+  type CollectorOutput,
+} from "@nightlamp/shared";
 import { createNotCheckedOutput } from "./index.js";
 
 export class SsrfError extends Error {
@@ -355,8 +360,8 @@ export class HttpTlsCollector implements Collector {
         summary: `HTTP ${result.statusCode} in ${result.latencyMs}ms${tlsSummary}`,
         data: {
           reachable: true,
-          url: input.url,
-          finalUrl: result.finalUrl,
+          url: redactUrlSecrets(input.url),
+          finalUrl: redactUrlSecrets(result.finalUrl),
           statusCode: result.statusCode,
           latencyMs: result.latencyMs,
           tls: result.tls,
@@ -368,7 +373,7 @@ export class HttpTlsCollector implements Collector {
           collector: "http_tls",
           status: "error",
           summary: err.message,
-          data: { url: input.url, ssrfBlocked: true, error: err.message },
+          data: { url: redactUrlSecrets(input.url), ssrfBlocked: true, error: err.message },
         };
       }
 
@@ -380,7 +385,7 @@ export class HttpTlsCollector implements Collector {
         summary: `Endpoint unreachable: ${message}`,
         data: {
           reachable: false,
-          url: input.url,
+          url: redactUrlSecrets(input.url),
           tlsError: isTlsFailure,
           errorMessage: message,
         },

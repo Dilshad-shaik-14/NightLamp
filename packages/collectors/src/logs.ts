@@ -1,5 +1,13 @@
-import type { Collector, CollectorInput, CollectorOutput, IssueType } from "@nightlamp/shared";
+import {
+  redactLogText,
+  type Collector,
+  type CollectorInput,
+  type CollectorOutput,
+  type IssueType,
+} from "@nightlamp/shared";
 import { createNotCheckedOutput } from "./index.js";
+
+export { redactLogText };
 
 export interface LogPatternMatch {
   issueType: IssueType;
@@ -44,30 +52,6 @@ const LOG_PATTERNS: LogPatternSpec[] = [
     regex: /\b(deprecated|DeprecationWarning|end of support|sunset(?:ting)?|upgrade to v\d)\b/i,
   },
 ];
-
-/**
- * Redacts API keys, tokens, credentials, connection strings, and emails from raw log text.
- */
-export function redactLogText(rawText: string): string {
-  return rawText
-    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, "[REDACTED_JWT]")
-    .replace(/\b(?:sk_live|sk_test|rk_live|rk_test|whsec)_[A-Za-z0-9]{8,}\b/g, "[REDACTED_STRIPE_KEY]")
-    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}\b/g, "[REDACTED_GITHUB_TOKEN]")
-    .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "[REDACTED_GITHUB_TOKEN]")
-    .replace(/\bAIza[0-9A-Za-z\-_]{16,}\b/g, "[REDACTED_GOOGLE_KEY]")
-    .replace(/\bsk-(?:proj-)?[A-Za-z0-9\-_]{16,}\b/g, "[REDACTED_API_KEY]")
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
-    .replace(
-      /\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s"'`]+/gi,
-      "$1://[REDACTED_URL]"
-    )
-    .replace(
-      /\b(password|passwd|secret|token|api_?key|signing_secret|authorization)\s*[:=]\s*([^\s,;]+)/gi,
-      "$1=[REDACTED]"
-    )
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]");
-}
 
 const MAX_LOG_CHARS = 20_000;
 const MAX_SAMPLES_PER_PATTERN = 3;

@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type {
-  DraftFinding,
-  Evidence,
-  EvidenceRecord,
-  Finding,
-  OverallStatus,
-  Scan,
-  ScanReport,
-  ScanStatus,
+import {
+  redactLogText,
+  redactUrlSecrets,
+  type DraftFinding,
+  type Evidence,
+  type EvidenceRecord,
+  type Finding,
+  type OverallStatus,
+  type Scan,
+  type ScanReport,
+  type ScanStatus,
 } from "@nightlamp/shared";
 import type { DbClient, DbPool } from "./migrate.js";
 
@@ -60,8 +62,8 @@ function mapScanRow(row: ScanRow): Scan {
     projectId: row.project_id,
     status: row.status,
     overallStatus: row.overall_status,
-    url: row.url,
-    repoUrl: row.repo_url,
+    url: redactUrlSecrets(row.url),
+    repoUrl: redactUrlSecrets(row.repo_url),
     aiAvailable: row.ai_available,
     error: row.error,
     createdAt: toIso(row.created_at)!,
@@ -96,11 +98,14 @@ export class ScanRepository {
 
   async createScan(params: CreateScanParams): Promise<Scan> {
     const id = randomUUID();
+    const safeUrl = redactUrlSecrets(params.url);
+    const safeRepoUrl = redactUrlSecrets(params.repoUrl);
+    const safeLogs = redactLogText(params.logs);
     const res = await this.pool.query<ScanRow>(
       `INSERT INTO scans (id, project_id, status, url, repo_url, logs)
        VALUES ($1, $2, 'queued', $3, $4, $5)
        RETURNING id, project_id, status, overall_status, url, repo_url, ai_available, error, created_at, started_at, completed_at`,
-      [id, params.projectId ?? null, params.url, params.repoUrl, params.logs]
+      [id, params.projectId ?? null, safeUrl, safeRepoUrl, safeLogs]
     );
     return mapScanRow(res.rows[0]);
   }

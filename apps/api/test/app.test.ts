@@ -117,6 +117,45 @@ test("POST /api/v2/scans creates scan, enqueues job, and returns 202", async () 
   }
 });
 
+test("POST /api/v2/scans redacts logs, url credentials, and query tokens before saving", async () => {
+  let savedInput: { url: string | null; repoUrl: string | null; logs: string } | null = null;
+  const { server, baseUrl } = await startServer({
+    repository: {
+      async createScan(params) {
+        savedInput = { url: params.url, repoUrl: params.repoUrl, logs: params.logs };
+        return {
+          ...makeReport("queued").scan,
+          url: params.url,
+          repoUrl: params.repoUrl,
+        };
+      },
+      async getScanReport() {
+        return null;
+      },
+    },
+    enqueueScan: async () => "job-1",
+  });
+
+  try {
+    const res = await fetch(`${baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://admin:pw123@example.com/cb?token=secret_tok&ok=1",
+        repoUrl: "https://ghp_mysecret123456@github.com/org/repo?api_key=leak",
+        logs: "Stripe key sk_live_secret123456 failed for bob@example.com",
+      }),
+    });
+    assert.equal(res.status, 202);
+    assert.ok(savedInput);
+    assert.equal(savedInput.url, "https://example.com/cb?token=REDACTED&ok=1");
+    assert.equal(savedInput.repoUrl, "https://github.com/org/repo?api_key=REDACTED");
+    assert.doesNotMatch(savedInput.logs, /sk_live_secret123456|bob@example\.com/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("GET /api/v2/scans is disabled (404) while GET /api/v2/scans/:id returns report", async () => {
   const sampleReport = makeReport("completed");
 

@@ -5,6 +5,8 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import {
   CreateScanInputSchema,
+  redactLogText,
+  redactUrlSecrets,
   type ScanProgressEvent,
   type ScanReport,
 } from "@nightlamp/shared";
@@ -256,7 +258,14 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
     }
-    return res.status(200).json({ valid: true, input: parsed.data });
+    return res.status(200).json({
+      valid: true,
+      input: {
+        url: redactUrlSecrets(parsed.data.url) ?? "",
+        repoUrl: redactUrlSecrets(parsed.data.repoUrl) ?? "",
+        logs: redactLogText(parsed.data.logs),
+      },
+    });
   });
 
   app.post("/api/v2/scans", scanLimiter, async (req, res) => {
@@ -280,9 +289,9 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
 
     try {
       const scan = await runtime.repository.createScan({
-        url: parsed.data.url || null,
-        repoUrl: parsed.data.repoUrl || null,
-        logs: parsed.data.logs,
+        url: redactUrlSecrets(parsed.data.url || null),
+        repoUrl: redactUrlSecrets(parsed.data.repoUrl || null),
+        logs: redactLogText(parsed.data.logs),
       });
       await runtime.enqueueScan(scan.id);
       return res.status(202).json({ scanId: scan.id, status: scan.status });

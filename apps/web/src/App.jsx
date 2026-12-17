@@ -687,6 +687,9 @@ export default function App() {
                     placeholder="Paste logs..."
                     rows={5}
                   />
+                  <div style={{ marginTop: "6px", fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                    Common tokens and keys are redacted before saving, but regexes cannot catch everything — do not paste passwords, API keys, secrets, or personal data.
+                  </div>
                 </div>
                 <button
                   type="button"

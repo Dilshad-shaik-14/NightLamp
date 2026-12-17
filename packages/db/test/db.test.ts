@@ -106,6 +106,52 @@ test("ScanRepository enforces that every finding links to at least one evidence 
   );
 });
 
+test("ScanRepository.createScan redacts secrets in logs and URLs before INSERT", async () => {
+  let capturedParams: unknown[] = [];
+  const fakePool = {
+    async query<T>(_sql: string, params: unknown[] = []) {
+      capturedParams = params;
+      return {
+        rows: [
+          {
+            id: params[0],
+            project_id: null,
+            status: "queued",
+            overall_status: null,
+            url: params[2],
+            repo_url: params[3],
+            ai_available: false,
+            error: null,
+            created_at: "2026-12-17T00:00:00.000Z",
+            started_at: null,
+            completed_at: null,
+          },
+        ] as unknown as T[],
+        rowCount: 1,
+      };
+    },
+    async connect() {
+      throw new Error("Not used");
+    },
+  };
+
+  const repo = new ScanRepository(fakePool);
+  const scan = await repo.createScan({
+    url: "https://user:dbpass123@example.com/hook?token=tok_secret_999&mode=test",
+    repoUrl: "https://ghp_SecretToken123456@github.com/acme/app?access_token=abc",
+    logs: "Authorization: Bearer supersecretjwtvalue123 email ops@acme.example",
+  });
+
+  const savedUrl = String(capturedParams[2]);
+  const savedRepoUrl = String(capturedParams[3]);
+  const savedLogs = String(capturedParams[4]);
+
+  assert.doesNotMatch(savedUrl, /dbpass123|tok_secret_999/);
+  assert.doesNotMatch(savedRepoUrl, /ghp_SecretToken123456|=abc/);
+  assert.doesNotMatch(savedLogs, /supersecretjwtvalue123|ops@acme\.example/);
+  assert.equal(scan.url, "https://example.com/hook?token=REDACTED&mode=test");
+});
+
 const liveDbUrl = process.env.DATABASE_URL?.trim();
 test(
   "Live PostgreSQL integration: migrations, ScanRepository, and pg-boss enqueue",

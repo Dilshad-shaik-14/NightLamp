@@ -37,6 +37,7 @@ test("App.jsx uses v2 APIs, displays real health/evidence/not-checked states, an
   assert.match(appSource, /CHECK_COVERAGE/);
   assert.match(appSource, /NOT CHECKED/);
   assert.match(appSource, /EVIDENCE_LINKED/);
+  assert.match(appSource, /do not paste.*(personal data|secrets|passwords)/i);
   assert.doesNotMatch(appSource, /fetchRecentScans/);
 });
 
