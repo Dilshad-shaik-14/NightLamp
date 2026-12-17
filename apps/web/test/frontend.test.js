@@ -138,11 +138,35 @@ test("sample report, coverage pass/fail labels, error hints, and JSON export wor
     getCheckCoverageOutcome,
     getErrorActionHint,
     serializeReportJson,
+    sortFindingsBySeverity,
+    summarizeReportCounts,
   } = await import("../src/coverageHelper.js");
 
   assert.equal(SAMPLE_SCAN_REPORT.scan.status, "completed");
   assert.equal(SAMPLE_SCAN_REPORT.evidence.length, 4);
   assert.ok(SAMPLE_SCAN_REPORT.findings.length >= 2);
+
+  const counts = summarizeReportCounts(SAMPLE_SCAN_REPORT);
+  assert.deepEqual(counts, {
+    critical: 1,
+    warning: 1,
+    info: 0,
+    totalFindings: 2,
+    passed: 2,
+    issues: 2,
+    notChecked: 0,
+    errors: 0,
+  });
+
+  const sorted = sortFindingsBySeverity([
+    { id: "1", severity: "info" },
+    { id: "2", severity: "critical" },
+    { id: "3", severity: "warning" },
+  ]);
+  assert.deepEqual(
+    sorted.map((f) => f.severity),
+    ["critical", "warning", "info"]
+  );
 
   const depOutcome = getCheckCoverageOutcome(
     SAMPLE_SCAN_REPORT.evidence[0],
@@ -163,6 +187,7 @@ test("sample report, coverage pass/fail labels, error hints, and JSON export wor
   assert.match(appSource, /lazy\(\(\)\s*=>\s*import\("\.\/LineWaves"\)\)/);
   assert.match(appSource, /VIEW_SAMPLE_REPORT/);
   assert.match(appSource, /EXPORT_JSON/);
+  assert.match(appSource, /PrintableReport/);
   assert.match(appSource, /fullReport\.scan\.status === "failed"/);
   assert.match(appSource, /fullReport\.scan\.status === "queued"/);
 });

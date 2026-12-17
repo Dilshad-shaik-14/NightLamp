@@ -54,3 +54,50 @@ export function buildReportExportFilename(report) {
 export function serializeReportJson(report) {
   return JSON.stringify(report, null, 2);
 }
+
+const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 };
+
+export function sortFindingsBySeverity(findings = []) {
+  return [...findings].sort(
+    (a, b) => (SEVERITY_ORDER[a?.severity] ?? 3) - (SEVERITY_ORDER[b?.severity] ?? 3)
+  );
+}
+
+export function summarizeReportCounts(report) {
+  const findings = report?.findings || [];
+  const evidence = report?.evidence || [];
+
+  let critical = 0;
+  let warning = 0;
+  let info = 0;
+  for (const f of findings) {
+    if (f.severity === "critical") critical += 1;
+    else if (f.severity === "warning") warning += 1;
+    else info += 1;
+  }
+
+  let passed = 0;
+  let issues = 0;
+  let notChecked = 0;
+  let errors = 0;
+  for (const ev of evidence) {
+    if (ev.status === "not_checked") notChecked += 1;
+    else if (ev.status === "error") errors += 1;
+    else {
+      const outcome = getCheckCoverageOutcome(ev, findings);
+      if (outcome.label === "PASSED") passed += 1;
+      else issues += 1;
+    }
+  }
+
+  return {
+    critical,
+    warning,
+    info,
+    totalFindings: findings.length,
+    passed,
+    issues,
+    notChecked,
+    errors,
+  };
+}

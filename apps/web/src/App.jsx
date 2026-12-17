@@ -5,6 +5,8 @@ import {
   getCheckCoverageOutcome,
   getErrorActionHint,
   serializeReportJson,
+  sortFindingsBySeverity,
+  summarizeReportCounts,
 } from "./coverageHelper";
 import { SAMPLE_SCAN_REPORT } from "./sampleReport";
 import { initialScanState, scanReducer } from "./scanState";
@@ -432,10 +434,197 @@ function FindingCard({ finding, evidenceById, index }) {
   );
 }
 
+const PRINT_COLOR_MAP = {
+  critical: "#b91c1c",
+  warning: "#b45309",
+  info: "#1d4ed8",
+  passed: "#047857",
+  neutral: "#4b5563",
+};
+
+function PrintableReport({ report, evidenceById }) {
+  const overall = OVERALL_STATUS_MAP[report.scan.overallStatus] || OVERALL_STATUS_MAP.incomplete;
+  const evidenceList = report.evidence || [];
+  const sortedFindings = sortFindingsBySeverity(report.findings || []);
+  const counts = summarizeReportCounts(report);
+  const completedText = report.scan.completedAt || report.scan.createdAt || "";
+
+  return (
+    <div className="print-report" aria-hidden="true">
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          borderBottom: "2px solid #111827",
+          paddingBottom: "12px",
+          marginBottom: "14px",
+        }}
+      >
+        <div>
+          <div style={{ fontSize: "9pt", fontWeight: 700, letterSpacing: "0.1em", color: "#4b5563" }}>
+            NIGHTLAMP V2 // DIAGNOSTIC REPORT
+          </div>
+          <h1 style={{ margin: "4px 0 4px", fontSize: "18pt", color: "#111827", wordBreak: "break-word" }}>
+            {report.scan.repoUrl || report.scan.url || "Log Diagnostic"}
+          </h1>
+          <div style={{ fontSize: "9pt", color: "#4b5563" }}>
+            Scan ID: {report.scan.id} | Generated: {completedText} | AI Explainer:{" "}
+            {report.scan.aiAvailable ? "ONLINE" : "OFFLINE (Deterministic)"}
+          </div>
+          {(report.scan.url || report.scan.repoUrl) && (
+            <div style={{ fontSize: "9pt", color: "#4b5563", marginTop: "2px" }}>
+              {report.scan.url ? `Live URL: ${report.scan.url}` : ""}
+              {report.scan.url && report.scan.repoUrl ? " | " : ""}
+              {report.scan.repoUrl ? `Repo: ${report.scan.repoUrl}` : ""}
+            </div>
+          )}
+        </div>
+        <div
+          style={{
+            border: "2px solid #111827",
+            padding: "6px 10px",
+            fontWeight: 700,
+            fontSize: "10pt",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {overall.label}
+        </div>
+      </div>
+
+      <div className="print-section-title">Executive Summary</div>
+      <table className="print-table">
+        <thead>
+          <tr>
+            <th>Critical Findings</th>
+            <th>Warning Findings</th>
+            <th>Info Findings</th>
+            <th>Total Findings</th>
+            <th>Checks Passed</th>
+            <th>Checks w/ Issues</th>
+            <th>Not Checked / Error</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style={{ fontWeight: 700, color: counts.critical > 0 ? PRINT_COLOR_MAP.critical : "#111827" }}>
+              {counts.critical}
+            </td>
+            <td style={{ fontWeight: 700, color: counts.warning > 0 ? PRINT_COLOR_MAP.warning : "#111827" }}>
+              {counts.warning}
+            </td>
+            <td style={{ fontWeight: 700, color: PRINT_COLOR_MAP.info }}>{counts.info}</td>
+            <td style={{ fontWeight: 700 }}>{counts.totalFindings}</td>
+            <td style={{ fontWeight: 700, color: PRINT_COLOR_MAP.passed }}>{counts.passed}</td>
+            <td style={{ fontWeight: 700 }}>{counts.issues}</td>
+            <td>{counts.notChecked + counts.errors}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div className="print-section-title">Check Coverage (All Systems)</div>
+      <table className="print-table">
+        <thead>
+          <tr>
+            <th style={{ width: "18%" }}>Check</th>
+            <th style={{ width: "18%" }}>Outcome</th>
+            <th>Evidence Summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          {evidenceList.map((ev) => {
+            const outcome =
+              ev.status === "checked"
+                ? getCheckCoverageOutcome(ev, sortedFindings)
+                : CHECK_STATE_MAP[ev.status] || CHECK_STATE_MAP.not_checked;
+            const textColor =
+              outcome.label === "PASSED"
+                ? PRINT_COLOR_MAP.passed
+                : outcome.label.startsWith("FAILED") || outcome.label === "ERROR"
+                  ? PRINT_COLOR_MAP.critical
+                  : outcome.label.startsWith("WARNING")
+                    ? PRINT_COLOR_MAP.warning
+                    : PRINT_COLOR_MAP.neutral;
+            return (
+              <tr key={ev.id}>
+                <td style={{ fontWeight: 700 }}>{ev.collector.toUpperCase()}</td>
+                <td style={{ fontWeight: 700, color: textColor }}>{outcome.label}</td>
+                <td>{ev.summary}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      <div className="print-section-title">Detailed Findings ({sortedFindings.length})</div>
+      {sortedFindings.length === 0 ? (
+        <div className="print-card">No rule findings triggered for the checked evidence.</div>
+      ) : (
+        sortedFindings.map((finding, idx) => {
+          const sevColor = PRINT_COLOR_MAP[finding.severity] || PRINT_COLOR_MAP.info;
+          const linkedEvidence = (finding.evidenceIds || [])
+            .map((id) => evidenceById.get(id))
+            .filter(Boolean);
+          return (
+            <div
+              key={finding.id}
+              className="print-card"
+              style={{ borderLeft: `4px solid ${sevColor}` }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", marginBottom: "6px" }}>
+                <div style={{ fontWeight: 700, fontSize: "11.5pt" }}>
+                  {idx + 1}. {finding.title}
+                </div>
+                <span
+                  style={{
+                    fontSize: "8.5pt",
+                    fontWeight: 700,
+                    color: sevColor,
+                    border: `1px solid ${sevColor}`,
+                    padding: "1px 6px",
+                    textTransform: "uppercase",
+                    whiteSpace: "nowrap",
+                    height: "fit-content",
+                  }}
+                >
+                  {finding.severity}
+                </span>
+              </div>
+              <div style={{ fontSize: "8.5pt", color: "#4b5563", marginBottom: "6px", fontFamily: "monospace" }}>
+                {finding.issueType} // RULE: {finding.ruleId}
+              </div>
+              <p style={{ margin: "0 0 8px", color: "#1f2937" }}>{finding.explanation}</p>
+              <div style={{ fontWeight: 700, fontSize: "9.5pt", marginBottom: "4px" }}>
+                Recommended Remediation:
+              </div>
+              <ol style={{ margin: "0 0 8px", paddingLeft: "18px" }}>
+                {(finding.remediation || []).map((step, stepIdx) => (
+                  <li key={stepIdx} style={{ marginBottom: "2px" }}>
+                    {step}
+                  </li>
+                ))}
+              </ol>
+              {linkedEvidence.length > 0 && (
+                <div style={{ fontSize: "9pt", color: "#374151", background: "#f9fafb", padding: "6px 8px", borderRadius: "4px" }}>
+                  <strong>Evidence:</strong>{" "}
+                  {linkedEvidence
+                    .map((ev) => `[${ev.collector.toUpperCase()}] ${ev.summary}`)
+                    .join(" | ")}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 function ReportDashboard({ report, onReset }) {
   const overall = OVERALL_STATUS_MAP[report.scan.overallStatus] || OVERALL_STATUS_MAP.incomplete;
   const evidenceList = report.evidence || [];
-  const findingsList = report.findings || [];
+  const findingsList = sortFindingsBySeverity(report.findings || []);
   const evidenceById = new Map(evidenceList.map((e) => [e.id, e]));
 
   const downloadJson = () => {
@@ -451,7 +640,8 @@ function ReportDashboard({ report, onReset }) {
   };
 
   return (
-    <div className="animate-fade-in" style={{ maxWidth: "1000px", margin: "0 auto", padding: "var(--space-xl) var(--space-md)" }}>
+    <>
+      <div className="screen-only animate-fade-in" style={{ maxWidth: "1000px", margin: "0 auto", padding: "var(--space-xl) var(--space-md)" }}>
       <header
         className="report-header"
         style={{
@@ -583,7 +773,9 @@ function ReportDashboard({ report, onReset }) {
           ))
         )}
       </div>
-    </div>
+      </div>
+      <PrintableReport report={report} evidenceById={evidenceById} />
+    </>
   );
 }
 
