@@ -163,4 +163,6 @@ test("sample report, coverage pass/fail labels, error hints, and JSON export wor
   assert.match(appSource, /lazy\(\(\)\s*=>\s*import\("\.\/LineWaves"\)\)/);
   assert.match(appSource, /VIEW_SAMPLE_REPORT/);
   assert.match(appSource, /EXPORT_JSON/);
+  assert.match(appSource, /fullReport\.scan\.status === "failed"/);
+  assert.match(appSource, /fullReport\.scan\.status === "queued"/);
 });

@@ -610,10 +610,12 @@ export default function App() {
   const runDiagnostic = async () => {
     if (!url.trim() && !repoUrl.trim() && !logs.trim()) return;
     const scanLabel = repoUrl.trim() || url.trim() || "Log scan";
+    let queuedScanId = null;
     dispatch({ type: "SCAN_START" });
 
     try {
       const queued = await startV2Scan({ url, repoUrl, logs });
+      queuedScanId = queued.scanId;
       setRecentScans(
         saveLocalRecentScan({
           id: queued.scanId,
@@ -634,8 +636,24 @@ export default function App() {
           createdAt: fullReport.scan.createdAt,
         })
       );
+      if (fullReport.scan.status === "failed") {
+        dispatch({
+          type: "SCAN_ERROR",
+          error: fullReport.scan.error || "Scan failed.",
+        });
+        return;
+      }
       dispatch({ type: "SCAN_SUCCESS", report: fullReport });
     } catch (err) {
+      if (queuedScanId) {
+        setRecentScans(
+          saveLocalRecentScan({
+            id: queuedScanId,
+            label: scanLabel,
+            status: "failed",
+          })
+        );
+      }
       dispatch({
         type: "SCAN_ERROR",
         error: err instanceof Error ? err.message : "Scan failed.",
@@ -646,7 +664,20 @@ export default function App() {
   const openSavedScan = async (scanId) => {
     dispatch({ type: "SCAN_START" });
     try {
-      const fullReport = await fetchScanReport(scanId);
+      let fullReport = await fetchScanReport(scanId);
+      if (fullReport.scan.status === "queued" || fullReport.scan.status === "running") {
+        dispatch({
+          type: "SCAN_PROGRESS",
+          message:
+            fullReport.scan.status === "running"
+              ? "RUNNING DEPENDENCY & DIAGNOSTIC COLLECTORS..."
+              : "SCAN QUEUED FOR WORKER...",
+        });
+        await waitForScanCompletion(scanId, (event) => {
+          dispatch({ type: "SCAN_PROGRESS", message: event.message.toUpperCase() });
+        });
+        fullReport = await fetchScanReport(scanId);
+      }
       setRecentScans(
         saveLocalRecentScan({
           id: fullReport.scan.id,
@@ -655,6 +686,13 @@ export default function App() {
           createdAt: fullReport.scan.createdAt,
         })
       );
+      if (fullReport.scan.status === "failed") {
+        dispatch({
+          type: "SCAN_ERROR",
+          error: fullReport.scan.error || "Scan failed before completing.",
+        });
+        return;
+      }
       dispatch({ type: "SCAN_SUCCESS", report: fullReport });
     } catch (err) {
       dispatch({
