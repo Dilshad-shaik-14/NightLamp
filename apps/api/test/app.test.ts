@@ -388,9 +388,90 @@ test("createInlineEnqueueScan schedules background scan execution via waitUntil 
     },
   });
 
-  const result = await enqueue(SCAN_ID);
+    const result = await enqueue(SCAN_ID);
   assert.equal(result, "inline");
   assert.equal(scheduled.length, 1);
   await Promise.all(scheduled);
   assert.deepEqual(ranScanIds, [SCAN_ID]);
+});
+
+test("POST /api/v2/scans shares rate-limit counters across separate API instances via persistent store", async () => {
+  const counts = new Map<string, number>();
+  const sharedKeys: string[] = [];
+  const sharedRateLimitStore = {
+    async consume(rawKey: string, windowMs: number) {
+      sharedKeys.push(rawKey);
+      const next = (counts.get(rawKey) ?? 0) + 1;
+      counts.set(rawKey, next);
+      return { totalHits: next, resetAt: new Date(Date.now() + windowMs) };
+    },
+  };
+
+  const makeRepo = () => ({
+    async createScan(params: { url: string | null; repoUrl: string | null; logs: string }) {
+      return {
+        ...makeReport("queued").scan,
+        url: params.url,
+        repoUrl: params.repoUrl,
+      };
+    },
+    async getScanReport() {
+      return null;
+    },
+  });
+
+  const instanceA = await startServer({
+    rateLimitMax: 2,
+    rateLimitWindowMs: 60_000,
+    trustProxy: 1,
+    rateLimitStore: sharedRateLimitStore,
+    repository: makeRepo(),
+    enqueueScan: async () => "job-a",
+  });
+  const instanceB = await startServer({
+    rateLimitMax: 2,
+    rateLimitWindowMs: 60_000,
+    trustProxy: 1,
+    rateLimitStore: sharedRateLimitStore,
+    repository: makeRepo(),
+    enqueueScan: async () => "job-b",
+  });
+
+  try {
+    const req1 = await fetch(`${instanceA.baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.88",
+      },
+      body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
+    });
+    assert.equal(req1.status, 202);
+
+    const req2 = await fetch(`${instanceB.baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.88",
+      },
+      body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
+    });
+    assert.equal(req2.status, 202);
+
+    const req3 = await fetch(`${instanceA.baseUrl}/api/v2/scans`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.88",
+      },
+      body: JSON.stringify({ repoUrl: "https://github.com/org/repo" }),
+    });
+    assert.equal(req3.status, 429);
+    assert.deepEqual(sharedKeys, ["198.51.100.88", "198.51.100.88", "198.51.100.88"]);
+  } finally {
+    await Promise.all([
+      new Promise<void>((resolve) => instanceA.server.close(() => resolve())),
+      new Promise<void>((resolve) => instanceB.server.close(() => resolve())),
+    ]);
+  }
 });

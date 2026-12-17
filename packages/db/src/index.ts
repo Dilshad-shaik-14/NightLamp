@@ -3,6 +3,7 @@ import { getDatabaseUrl } from "./env.js";
 
 export * from "./env.js";
 export * from "./migrate.js";
+export * from "./rateLimit.js";
 export * from "./repository.js";
 export * from "./queue.js";
 

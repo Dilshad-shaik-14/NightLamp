@@ -99,6 +99,8 @@ DATABASE_URL=postgres://user:password@localhost:5432/nightlamp
 PORT=5001
 ALLOWED_ORIGINS=http://localhost:5173
 RATE_LIMIT_MAX=20
+# Optional — HMAC key for PostgreSQL rate-limit IP hashing (derived from DATABASE_URL if omitted)
+RATE_LIMIT_SECRET=
 TRUST_PROXY=false
 # Optional — omit to run scans with deterministic template explanations only
 GEMINI_API_KEY=
@@ -142,9 +144,9 @@ npm run benchmark
 ## API Reference (`v2`)
 
 - `GET /api/v2/health` — Returns `{ status: "ok", version: "2.0.0", databaseConfigured: boolean }`
-- `POST /api/v2/scans/validate` — Validates `{ url, repoUrl, logs }` with `CreateScanInputSchema`
-- `POST /api/v2/scans` — Rate-limited scan submission (`202 Accepted` with `{ scanId, status: "queued" }`)
-- `GET /api/v2/scans/:id` — Returns full `ScanReport` (`scan`, `evidence`, `findings`)
+- `POST /api/v2/scans/validate` — Validates `{ url, repoUrl, logs }` with `CreateScanInputSchema` (returns redacted preview values)
+- `POST /api/v2/scans` — PostgreSQL-backed rate-limited scan submission keyed by HMAC-SHA256 hashed IP (`202 Accepted` with `{ scanId, status: "queued" }`); redacts log secrets and URL credentials/tokens before saving
+- `GET /api/v2/scans/:id` — Returns full `ScanReport` (`scan`, `evidence`, `findings`); automatically marks `queued`/`running` scans stuck beyond `120s` as `failed` without overwriting terminal states
 - `GET /api/v2/scans/:id/events` — Server-Sent Events (`event: progress`) stream of scan stage transitions
 
 ---
@@ -169,6 +171,7 @@ When `GEMINI_API_KEY` is configured on the worker, `@nightlamp/explainer` sends 
 | `PORT` | API | No | HTTP port for local API server (Default: `5001`) |
 | `ALLOWED_ORIGINS` | API | No | Comma-separated CORS allow-list (Default: `http://localhost:5173`; Vercel deployment & same-origin URLs are added automatically when `VERCEL` is set) |
 | `RATE_LIMIT_MAX` | API | No | Max `POST /api/v2/scans` requests per 15-minute IP window (Default: `20`) |
+| `RATE_LIMIT_SECRET` | API | No | Secret key for HMAC-SHA256 IP hashing in PostgreSQL `rate_limits` (derived from `DATABASE_URL` when omitted) |
 | `TRUST_PROXY` | API | No | Proxy hop count (`1` automatically on Vercel, `false` locally) |
 
 ---

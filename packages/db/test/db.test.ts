@@ -8,6 +8,8 @@ import { Pool } from "pg";
 import {
   createJobQueue,
   enqueueScanJob,
+  hashRateLimitKey,
+  PostgresRateLimiter,
   redactDatabaseSecret,
   runMigrations,
   ScanRepository,
@@ -44,10 +46,14 @@ test("runMigrations skips already applied migrations and rolls back on SQL failu
     release() {},
   };
 
+  const migrationFiles = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
   const fakePool = {
     async query<T>(sql: string) {
       if (sql.includes("SELECT id FROM schema_migrations")) {
-        return { rows: [{ id: "001_initial.sql" }] as T[], rowCount: 1 };
+        return {
+          rows: migrationFiles.map((id) => ({ id })) as T[],
+          rowCount: migrationFiles.length,
+        };
       }
       return { rows: [] as T[], rowCount: 0 };
     },
@@ -282,7 +288,105 @@ test("ScanRepository prevents failed scans from flipping to completed and locks 
   assert.ok(queries.includes("ROLLBACK"));
 });
 
+test("002_rate_limits.sql defines rate_limits keyed by hashed IP without raw IP columns", async () => {
+  const sql = await fs.readFile(path.join(migrationsDir, "002_rate_limits.sql"), "utf8");
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS rate_limits\b/);
+  assert.match(sql, /\bkey_hash text PRIMARY KEY\b/);
+  assert.match(sql, /\bhit_count integer\b/);
+  assert.match(sql, /\breset_at timestamptz\b/);
+  assert.doesNotMatch(sql, /\braw_ip\b|\bip_address\b/i);
+});
+
+test("PostgresRateLimiter stores HMAC-SHA256 keyed hash of IP and never passes raw IP to SQL", async () => {
+  const rawIp = "203.0.113.42";
+  const secretA = "rate-secret-a";
+  const secretB = "rate-secret-b";
+  const hashA = hashRateLimitKey(rawIp, secretA);
+  const hashB = hashRateLimitKey(rawIp, secretB);
+  assert.notEqual(hashA, hashB);
+  assert.doesNotMatch(hashA, /203\.0\.113\.42/);
+
+  let nowMs = 1_700_000_000_000;
+  const rows = new Map<string, { hit_count: number; reset_at: string }>();
+  const capturedParams: unknown[][] = [];
+
+  const fakePool = {
+    async query<T>(_sql: string, params: unknown[] = []) {
+      capturedParams.push(params);
+      const keyHash = String(params[0]);
+      const nextResetIso = String(params[1]);
+      const nowIso = String(params[2]);
+      const existing = rows.get(keyHash);
+      if (!existing || existing.reset_at <= nowIso) {
+        const updated = { hit_count: 1, reset_at: nextResetIso };
+        rows.set(keyHash, updated);
+        return { rows: [updated] as unknown as T[], rowCount: 1 };
+      }
+      const updated = { hit_count: existing.hit_count + 1, reset_at: existing.reset_at };
+      rows.set(keyHash, updated);
+      return { rows: [updated] as unknown as T[], rowCount: 1 };
+    },
+  };
+
+  const limiter = new PostgresRateLimiter(fakePool, {
+    secret: secretA,
+    nowFn: () => nowMs,
+  });
+
+  const first = await limiter.consume(rawIp, 60_000);
+  const second = await limiter.consume(rawIp, 60_000);
+  assert.equal(first.totalHits, 1);
+  assert.equal(second.totalHits, 2);
+  assert.equal(rows.has(rawIp), false);
+  assert.equal(rows.has(hashA), true);
+  for (const params of capturedParams) {
+    assert.equal(params.join(" ").includes(rawIp), false);
+  }
+
+  nowMs += 61_000;
+  const afterExpiry = await limiter.consume(rawIp, 60_000);
+  assert.equal(afterExpiry.totalHits, 1);
+});
+
 const liveDbUrl = process.env.DATABASE_URL?.trim();
+test(
+  "Live PostgreSQL integration: shared rate_limits enforces quota across instances with hashed IP",
+  { skip: !liveDbUrl },
+  async () => {
+    const pool = new Pool({ connectionString: liveDbUrl });
+    const rawIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+    const secret = `test-secret-${randomUUID()}`;
+    const expectedHash = hashRateLimitKey(rawIp, secret);
+    try {
+      await runMigrations(pool, migrationsDir);
+      const limiterA = new PostgresRateLimiter(pool, { secret });
+      const limiterB = new PostgresRateLimiter(pool, { secret });
+
+      const hit1 = await limiterA.consume(rawIp, 60_000);
+      const hit2 = await limiterB.consume(rawIp, 60_000);
+      const hit3 = await limiterA.consume(rawIp, 60_000);
+      assert.equal(hit1.totalHits, 1);
+      assert.equal(hit2.totalHits, 2);
+      assert.equal(hit3.totalHits, 3);
+
+      const stored = await pool.query<{ key_hash: string; hit_count: number }>(
+        "SELECT key_hash, hit_count FROM rate_limits WHERE key_hash = $1",
+        [expectedHash]
+      );
+      assert.equal(stored.rows.length, 1);
+      assert.equal(stored.rows[0].hit_count, 3);
+
+      const rawLookup = await pool.query<{ key_hash: string }>(
+        "SELECT key_hash FROM rate_limits WHERE key_hash = $1",
+        [rawIp]
+      );
+      assert.equal(rawLookup.rows.length, 0);
+    } finally {
+      await pool.query("DELETE FROM rate_limits WHERE key_hash = $1", [expectedHash]).catch(() => {});
+      await pool.end();
+    }
+  }
+);
 test(
   "Live PostgreSQL integration: timed-out scan cannot flip back to completed",
   { skip: !liveDbUrl },

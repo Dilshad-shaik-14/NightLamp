@@ -1,7 +1,6 @@
 import { attachDatabasePool, waitUntil } from "@vercel/functions";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
-import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import {
   CreateScanInputSchema,
@@ -15,8 +14,12 @@ import {
   createJobQueue,
   enqueueScanJob,
   getDatabaseUrl,
+  hashRateLimitKey,
+  PostgresRateLimiter,
   redactDatabaseSecret,
+  resolveRateLimitSecret,
   ScanRepository,
+  type RateLimitStorePort,
 } from "@nightlamp/db";
 import { processScanJob } from "@nightlamp/worker";
 
@@ -30,11 +33,13 @@ export type ScanRepositoryPort = Pick<
 export interface RuntimeScanDeps {
   repository: ScanRepositoryPort;
   enqueueScan: (scanId: string) => Promise<string | null>;
+  rateLimitStore?: RateLimitStorePort;
 }
 
 export interface ApiDependencies {
   repository?: ScanRepositoryPort;
   enqueueScan?: (scanId: string) => Promise<string | null>;
+  rateLimitStore?: RateLimitStorePort;
   resolveRuntimeDeps?: () => Promise<RuntimeScanDeps | null>;
   ssePollIntervalMs?: number;
   allowedOrigins?: string[];
@@ -165,10 +170,12 @@ export function createLazyRuntimeDeps(): () => Promise<RuntimeScanDeps | null> {
           attachDatabasePool(pool);
         }
         const repository = new ScanRepository(pool);
+        const rateLimitStore = new PostgresRateLimiter(pool);
 
         if (shouldUseInlineWorker()) {
           return {
             repository,
+            rateLimitStore,
             enqueueScan: createInlineEnqueueScan(repository),
           };
         }
@@ -177,6 +184,7 @@ export function createLazyRuntimeDeps(): () => Promise<RuntimeScanDeps | null> {
         await boss.start();
         return {
           repository,
+          rateLimitStore,
           enqueueScan: (scanId: string) => enqueueScanJob(boss, scanId),
         };
       })().catch((err) => {
@@ -226,23 +234,75 @@ export function createApiApp(deps: ApiDependencies = {}): Express {
     return next(err);
   });
 
-  const scanLimiter = rateLimit({
-    windowMs: deps.rateLimitWindowMs ?? 15 * 60 * 1000,
-    limit: deps.rateLimitMax ?? (Number(process.env.RATE_LIMIT_MAX) || 20),
-    standardHeaders: "draft-8",
-    legacyHeaders: false,
-    validate: { xForwardedForHeader: Boolean(trustProxy) },
-    message: { error: "Too many requests. Please try again later." },
-  });
+  const rateLimitWindowMs = deps.rateLimitWindowMs ?? 15 * 60 * 1000;
+  const rateLimitMax = deps.rateLimitMax ?? (Number(process.env.RATE_LIMIT_MAX) || 20);
+  const inMemorySecret = resolveRateLimitSecret();
+  const inMemoryHits = new Map<string, { totalHits: number; resetAtMs: number }>();
+  const fallbackRateLimitStore: RateLimitStorePort | null =
+    !deps.rateLimitStore && !deps.resolveRuntimeDeps
+      ? {
+          async consume(rawKey: string, windowMs: number) {
+            const nowMs = Date.now();
+            const keyHash = hashRateLimitKey(rawKey, inMemorySecret);
+            const existing = inMemoryHits.get(keyHash);
+            if (!existing || existing.resetAtMs <= nowMs) {
+              const resetAtMs = nowMs + windowMs;
+              inMemoryHits.set(keyHash, { totalHits: 1, resetAtMs });
+              return { totalHits: 1, resetAt: new Date(resetAtMs) };
+            }
+            existing.totalHits += 1;
+            return { totalHits: existing.totalHits, resetAt: new Date(existing.resetAtMs) };
+          },
+        }
+      : null;
 
   const getRuntimeDeps = async (): Promise<Partial<RuntimeScanDeps>> => {
     if (deps.repository) {
-      return { repository: deps.repository, enqueueScan: deps.enqueueScan };
+      return {
+        repository: deps.repository,
+        enqueueScan: deps.enqueueScan,
+        rateLimitStore: deps.rateLimitStore,
+      };
     }
     if (deps.resolveRuntimeDeps) {
       return (await deps.resolveRuntimeDeps()) ?? {};
     }
     return {};
+  };
+
+  const scanLimiter = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      let store = deps.rateLimitStore;
+      if (!store && deps.resolveRuntimeDeps) {
+        const runtime = await getRuntimeDeps();
+        store = runtime.rateLimitStore;
+      }
+      if (!store) {
+        store = fallbackRateLimitStore ?? undefined;
+      }
+      if (!store) {
+        return next();
+      }
+
+      const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+      const result = await store.consume(clientIp, rateLimitWindowMs);
+      const remaining = Math.max(0, rateLimitMax - result.totalHits);
+      const retryAfterSec = Math.max(1, Math.ceil((result.resetAt.getTime() - Date.now()) / 1000));
+
+      res.setHeader("RateLimit-Limit", String(rateLimitMax));
+      res.setHeader("RateLimit-Remaining", String(remaining));
+      res.setHeader("RateLimit-Reset", String(retryAfterSec));
+
+      if (result.totalHits > rateLimitMax) {
+        res.setHeader("Retry-After", String(retryAfterSec));
+        return res.status(429).json({ error: "Too many requests. Please try again later." });
+      }
+      return next();
+    } catch (err) {
+      const msg = err instanceof Error ? redactDatabaseSecret(err.message) : "Database unavailable";
+      console.error("Rate limit store error:", msg);
+      return res.status(503).json({ error: "Database queue is unavailable." });
+    }
   };
 
   app.get("/api/v2/health", (_req, res) => {
@@ -434,10 +494,12 @@ export async function startLocalServer(port = Number(process.env.PORT || 5001)):
   const pool = createDbPool(databaseUrl);
   const boss = createJobQueue(databaseUrl);
   const repository = new ScanRepository(pool);
+  const rateLimitStore = new PostgresRateLimiter(pool);
 
   await boss.start();
   const app = createApiApp({
     repository,
+    rateLimitStore,
     enqueueScan: (scanId) => enqueueScanJob(boss, scanId),
   });
 
