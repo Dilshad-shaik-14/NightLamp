@@ -1,7 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { ScanReport } from "@nightlamp/shared";
+import {
+  createDbPool,
+  DEFAULT_MIGRATIONS_DIR,
+  hashRateLimitKey,
+  PostgresRateLimiter,
+  runMigrations,
+  ScanRepository,
+} from "@nightlamp/db";
+import { createDefaultCollectorRegistry } from "@nightlamp/collectors";
+import { processScanJob } from "@nightlamp/worker";
 import {
   createApiApp,
   createInlineEnqueueScan,
@@ -475,3 +486,129 @@ test("POST /api/v2/scans shares rate-limit counters across separate API instance
     ]);
   }
 });
+
+const liveDbUrl = process.env.DATABASE_URL?.trim();
+test(
+  "E2E integration: POST /api/v2/scans -> worker -> PostgreSQL -> SSE & GET /api/v2/scans/:id",
+  { skip: !liveDbUrl },
+  async () => {
+    const pool = createDbPool(liveDbUrl);
+    const repository = new ScanRepository(pool);
+    const rateSecret = `e2e-${randomUUID()}`;
+    const e2eIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+    const rateHash = hashRateLimitKey(e2eIp, rateSecret);
+    const rateLimitStore = new PostgresRateLimiter(pool, { secret: rateSecret });
+    let createdScanId: string | null = null;
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/package-lock.json")) {
+        return new Response(
+          JSON.stringify({
+            lockfileVersion: 3,
+            packages: {
+              "": { name: "e2e-demo", version: "1.0.0" },
+              "node_modules/lodash": { version: "4.17.20" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "https://api.osv.dev/v1/querybatch") {
+        return new Response(
+          JSON.stringify({ results: [{ vulns: [{ id: "GHSA-35jh-r3h4-6jhm" }] }] }),
+          { status: 200 }
+        );
+      }
+      if (url === "https://api.osv.dev/v1/vulns/GHSA-35jh-r3h4-6jhm") {
+        return new Response(
+          JSON.stringify({
+            id: "GHSA-35jh-r3h4-6jhm",
+            summary: "Command injection in lodash",
+            database_specific: { severity: "HIGH" },
+            affected: [
+              {
+                package: { name: "lodash", ecosystem: "npm" },
+                ranges: [{ events: [{ fixed: "4.17.21" }] }],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const registry = createDefaultCollectorRegistry(
+      { fetchImpl: fakeFetch },
+      {},
+      { fetchImpl: fakeFetch }
+    );
+
+    let workerPromise: Promise<void> | null = null;
+    const { server, baseUrl } = await startServer({
+      repository,
+      rateLimitStore,
+      trustProxy: 1,
+      ssePollIntervalMs: 50,
+      enqueueScan: async (scanId) => {
+        createdScanId = scanId;
+        workerPromise = processScanJob(scanId, {
+          repository,
+          registry,
+          geminiEnabled: false,
+        });
+        return "e2e-inline";
+      },
+    });
+
+    try {
+      await runMigrations(pool, DEFAULT_MIGRATIONS_DIR);
+
+      const submitRes = await fetch(`${baseUrl}/api/v2/scans`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": e2eIp,
+        },
+        body: JSON.stringify({
+          repoUrl: "https://github.com/acme/e2e-demo",
+          logs: "ERROR Stripe webhook signature verification failed sk_live_E2ESecret123",
+        }),
+      });
+      assert.equal(submitRes.status, 202);
+      const queued = (await submitRes.json()) as { scanId: string; status: string };
+      assert.equal(queued.status, "queued");
+      createdScanId = queued.scanId;
+
+      const sseRes = await fetch(`${baseUrl}/api/v2/scans/${queued.scanId}/events`);
+      assert.equal(sseRes.status, 200);
+      const sseBody = await sseRes.text();
+      assert.match(sseBody, /"status":"completed"/);
+
+      if (workerPromise) {
+        await workerPromise;
+      }
+
+      const reportRes = await fetch(`${baseUrl}/api/v2/scans/${queued.scanId}`);
+      assert.equal(reportRes.status, 200);
+      const report = (await reportRes.json()) as ScanReport;
+      assert.equal(report.scan.status, "completed");
+      assert.equal(report.scan.overallStatus, "critical");
+      assert.ok(report.evidence.length === 4);
+      assert.ok(report.findings.some((f) => f.ruleId === "osv-vulnerable-dependency"));
+      assert.ok(report.findings.some((f) => f.ruleId === "log-pattern-match:broken_webhook"));
+      for (const finding of report.findings) {
+        assert.ok(finding.evidenceIds.length >= 1);
+      }
+      assert.doesNotMatch(JSON.stringify(report), /sk_live_E2ESecret123/);
+    } finally {
+      if (createdScanId) {
+        await pool.query("DELETE FROM scans WHERE id = $1", [createdScanId]).catch(() => {});
+      }
+      await pool.query("DELETE FROM rate_limits WHERE key_hash = $1", [rateHash]).catch(() => {});
+      await pool.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+);

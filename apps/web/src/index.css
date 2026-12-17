@@ -294,3 +294,48 @@ button:active {
   justify-content: center;
   background: linear-gradient(135deg, rgba(10, 10, 10, 0.5), transparent);
 }
+
+.report-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+
+.report-actions {
+  display: flex;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .container-full {
+    flex-direction: column;
+  }
+
+  .hero-side {
+    flex: none;
+    padding: var(--space-lg) var(--space-md);
+    border-right: none;
+    border-bottom: 1px solid var(--border-dim);
+    gap: var(--space-md);
+  }
+
+  .input-side {
+    flex: none;
+    padding: var(--space-lg) var(--space-md);
+  }
+}
+
+@media print {
+  body,
+  html {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

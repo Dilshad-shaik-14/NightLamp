@@ -330,12 +330,12 @@ export function buildPlantedFaultScenarios(): PlantedFaultScenario[] {
       expectedStatus: "incomplete",
       expectedRuleIds: [],
       plantedGapReason:
-        "DependencyCollector only audits root npm package-lock.json/package.json and marks non-npm repos as not_checked.",
+        "DependencyCollector only audits npm package-lock.json/package.json and marks non-npm repos as not_checked.",
     },
     {
-      id: "miss-nested-monorepo-lockfile",
-      name: "Known Gap: Nested Monorepo Package Lockfile",
-      category: "known_limitation",
+      id: "nested-monorepo-lockfile",
+      name: "Nested Monorepo Package Lockfile",
+      category: "supported_fault",
       description:
         "Monorepo keeps vulnerable lodash@4.17.20 in apps/api/package-lock.json with no root lockfile.",
       input: {
@@ -353,6 +353,7 @@ export function buildPlantedFaultScenarios(): PlantedFaultScenario[] {
             "node_modules/lodash": { version: "4.17.20" },
           },
         }),
+        "package.json": CLEAN_PACKAGE_JSON,
         ".gitignore": CLEAN_GITIGNORE,
       },
       osvVulnsByPackage: {
@@ -365,15 +366,13 @@ export function buildPlantedFaultScenarios(): PlantedFaultScenario[] {
         ],
       },
       httpSpec: { statusCode: 200, tlsDaysRemaining: 60 },
-      expectedStatus: "incomplete",
-      expectedRuleIds: [],
-      plantedGapReason:
-        "DependencyCollector probes rawBase/package-lock.json and rawBase/package.json only; nested workspace lockfiles are missed.",
+      expectedStatus: "critical",
+      expectedRuleIds: ["osv-vulnerable-dependency"],
     },
     {
-      id: "miss-vite-env-and-deep-file",
-      name: "Known Gap: import.meta.env & Undocumented Env Beyond 8 Source Files",
-      category: "known_limitation",
+      id: "vite-env-and-deep-file",
+      name: "Vite import.meta.env & Undocumented Env Beyond 8 Source Files",
+      category: "supported_fault",
       description:
         "App uses import.meta.env.VITE_MAP_TOKEN plus an undocumented process.env key in a 9th source file.",
       input: {
@@ -399,9 +398,38 @@ export function buildPlantedFaultScenarios(): PlantedFaultScenario[] {
       },
       httpSpec: { statusCode: 200, tlsDaysRemaining: 60 },
       expectedStatus: "healthy",
+      expectedRuleIds: ["undocumented-env-vars"],
+    },
+    {
+      id: "miss-env-beyond-source-limit",
+      name: "Known Gap: Undocumented Env Beyond 24 Source Files",
+      category: "known_limitation",
+      description:
+        "App references an undocumented process.env key only in a 26th source file beyond maxSourceFiles=24.",
+      input: {
+        scanId: "60000015-0000-4000-8000-000000000015",
+        url: "https://large-repo.example.com",
+        repoUrl: "https://github.com/acme/large-src-repo",
+        logs: "[2026-12-16T00:05:00Z] INFO Server ready",
+      },
+      repoFiles: {
+        "package-lock.json": CLEAN_LOCKFILE,
+        "package.json": CLEAN_PACKAGE_JSON,
+        ".gitignore": CLEAN_GITIGNORE,
+        ".env.example": "PUBLIC_URL=\n",
+        ...Object.fromEntries(
+          Array.from({ length: 24 }, (_, idx) => [
+            `src/file${String(idx + 1).padStart(2, "0")}.ts`,
+            `export const n${idx + 1} = ${idx + 1};\n`,
+          ])
+        ),
+        "src/file25_late.ts": "export const lateSecret = process.env.UNDOCUMENTED_25TH_KEY;\n",
+      },
+      httpSpec: { statusCode: 200, tlsDaysRemaining: 60 },
+      expectedStatus: "healthy",
       expectedRuleIds: [],
       plantedGapReason:
-        "RepoConfigCollector only extracts process.env.<KEY> (missing import.meta.env) and caps source inspection at maxSourceFiles=8.",
+        "RepoConfigCollector caps source inspection at maxSourceFiles=24 to stay within GitHub raw fetch budgets.",
     },
     {
       id: "miss-unstructured-runtime-crash-log",

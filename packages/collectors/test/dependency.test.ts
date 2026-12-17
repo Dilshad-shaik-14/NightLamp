@@ -181,3 +181,74 @@ test("DependencyCollector falls back to package.json when package-lock.json retu
   assert.equal(output.data.scannedPackageCount, 1);
   assert.deepEqual(output.data.vulnerabilities, []);
 });
+
+test("DependencyCollector discovers and audits nested monorepo package-lock.json when root lockfile is missing", async () => {
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://raw.githubusercontent.com/org/monorepo/HEAD/package-lock.json") {
+      return new Response("Not found", { status: 404 });
+    }
+    if (url === "https://api.github.com/repos/org/monorepo") {
+      return new Response(JSON.stringify({ default_branch: "main" }), { status: 200 });
+    }
+    if (url === "https://api.github.com/repos/org/monorepo/git/trees/main?recursive=1") {
+      return new Response(
+        JSON.stringify({
+          tree: [
+            { path: "apps/api/package-lock.json", type: "blob" },
+            { path: "apps/web/node_modules/foo/package-lock.json", type: "blob" },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url === "https://raw.githubusercontent.com/org/monorepo/main/apps/api/package-lock.json") {
+      return new Response(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { name: "api", version: "1.0.0" },
+            "node_modules/lodash": { version: "4.17.20" },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url === "https://api.osv.dev/v1/querybatch") {
+      const body = JSON.parse(String(init?.body)) as {
+        queries: Array<{ package: { name: string }; version: string }>;
+      };
+      assert.deepEqual(body.queries, [
+        { package: { name: "lodash", ecosystem: "npm" }, version: "4.17.20" },
+      ]);
+      return new Response(
+        JSON.stringify({ results: [{ vulns: [{ id: "GHSA-35jh-r3h4-6jhm" }] }] }),
+        { status: 200 }
+      );
+    }
+    if (url === "https://api.osv.dev/v1/vulns/GHSA-35jh-r3h4-6jhm") {
+      return new Response(
+        JSON.stringify({
+          id: "GHSA-35jh-r3h4-6jhm",
+          summary: "Command injection in lodash",
+          database_specific: { severity: "HIGH" },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const collector = new DependencyCollector({ fetchImpl: fakeFetch });
+  const output = await collector.collect({
+    scanId: "11111111-1111-4111-8111-111111111111",
+    url: null,
+    repoUrl: "https://github.com/org/monorepo",
+    logs: "",
+  });
+
+  assert.equal(output.status, "checked");
+  assert.equal(output.data.source, "package-lock.json");
+  assert.deepEqual(output.data.sourceFiles, ["apps/api/package-lock.json"]);
+  assert.equal((output.data.vulnerabilities as unknown[]).length, 1);
+});

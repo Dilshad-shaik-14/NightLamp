@@ -130,3 +130,37 @@ test("Vite dev server proxies /api/v2 to v2 API and /api to legacy backend", asy
     else process.env.VITE_V2_API_TARGET = previousV2;
   }
 });
+
+test("sample report, coverage pass/fail labels, error hints, and JSON export work cleanly", async () => {
+  const { SAMPLE_SCAN_REPORT } = await import("../src/sampleReport.js");
+  const {
+    buildReportExportFilename,
+    getCheckCoverageOutcome,
+    getErrorActionHint,
+    serializeReportJson,
+  } = await import("../src/coverageHelper.js");
+
+  assert.equal(SAMPLE_SCAN_REPORT.scan.status, "completed");
+  assert.equal(SAMPLE_SCAN_REPORT.evidence.length, 4);
+  assert.ok(SAMPLE_SCAN_REPORT.findings.length >= 2);
+
+  const depOutcome = getCheckCoverageOutcome(
+    SAMPLE_SCAN_REPORT.evidence[0],
+    SAMPLE_SCAN_REPORT.findings
+  );
+  const httpOutcome = getCheckCoverageOutcome(
+    SAMPLE_SCAN_REPORT.evidence[1],
+    SAMPLE_SCAN_REPORT.findings
+  );
+  assert.equal(depOutcome.label, "FAILED (1)");
+  assert.equal(httpOutcome.label, "PASSED");
+
+  assert.match(getErrorActionHint("Too many requests"), /rate limit/i);
+  assert.equal(buildReportExportFilename(SAMPLE_SCAN_REPORT), "nightlamp-report-00000000.json");
+  assert.doesNotThrow(() => JSON.parse(serializeReportJson(SAMPLE_SCAN_REPORT)));
+
+  const appSource = await fs.readFile(path.join(frontendRoot, "src", "App.jsx"), "utf8");
+  assert.match(appSource, /lazy\(\(\)\s*=>\s*import\("\.\/LineWaves"\)\)/);
+  assert.match(appSource, /VIEW_SAMPLE_REPORT/);
+  assert.match(appSource, /EXPORT_JSON/);
+});

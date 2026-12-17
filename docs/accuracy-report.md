@@ -6,11 +6,11 @@ Measured by running planted-fault sample apps through `@nightlamp/collectors`, `
 
 | Metric | Measured Result |
 | --- | --- |
-| Total sample scenarios | 14 |
-| Supported fault scenarios passed | 8 / 8 |
-| Supported planted fault rules caught | 18 / 18 (100.0%) |
+| Total sample scenarios | 15 |
+| Supported fault scenarios passed | 10 / 10 |
+| Supported planted fault rules caught | 20 / 20 (100.0%) |
 | Healthy baseline false positives | 0 / 1 (0.0%) |
-| Known limitations confirmed missed | 5 / 5 |
+| Known limitations confirmed missed | 4 / 4 |
 | Every finding linked to evidence | Yes |
 
 ## What Nightlamp v2 Catches
@@ -26,13 +26,14 @@ Measured by running planted-fault sample apps through `@nightlamp/collectors`, `
 | Expired TLS Certificate | `critical` | `critical` | tls-expired |
 | All 6 Production Log Fault Classes + Secret Redaction | `critical` | `critical` | log-pattern-match:broken_webhook, log-pattern-match:expired_token, log-pattern-match:schema_drift, log-pattern-match:rate_limit_failure, log-pattern-match:silent_api_failure, log-pattern-match:deprecated_dependency |
 | SSRF Private IP Guard (Never Reports Healthy) | `incomplete` | `incomplete` | _none_ |
+| Nested Monorepo Package Lockfile | `critical` | `critical` | osv-vulnerable-dependency |
+| Vite import.meta.env & Undocumented Env Beyond 8 Source Files | `healthy` | `healthy` | undocumented-env-vars |
 
 ## What Nightlamp v2 Currently Misses (Documented Gaps)
 
 | Planted Fault Scenario | Observed Status | Why It Is Missed Today |
 | --- | --- | --- |
-| Known Gap: Python requirements.txt Vulnerability | `incomplete` | DependencyCollector only audits root npm package-lock.json/package.json and marks non-npm repos as not_checked. |
-| Known Gap: Nested Monorepo Package Lockfile | `incomplete` | DependencyCollector probes rawBase/package-lock.json and rawBase/package.json only; nested workspace lockfiles are missed. |
-| Known Gap: import.meta.env & Undocumented Env Beyond 8 Source Files | `healthy` | RepoConfigCollector only extracts process.env.<KEY> (missing import.meta.env) and caps source inspection at maxSourceFiles=8. |
+| Known Gap: Python requirements.txt Vulnerability | `incomplete` | DependencyCollector only audits npm package-lock.json/package.json and marks non-npm repos as not_checked. |
+| Known Gap: Undocumented Env Beyond 24 Source Files | `healthy` | RepoConfigCollector caps source inspection at maxSourceFiles=24 to stay within GitHub raw fetch budgets. |
 | Known Gap: Unmatched Runtime Crash Log | `healthy` | LogCollector only flags its 6 deterministic failure regex families; arbitrary stack traces or TCP ECONNREFUSED lines are not matched. |
 | Known Gap: Semantic Application Error Behind HTTP 200 | `healthy` | HttpTlsCollector intentionally inspects status codes and TLS cert dates without downloading or interpreting HTML/JSON bodies. |

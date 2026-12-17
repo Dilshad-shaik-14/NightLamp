@@ -51,27 +51,27 @@ NightLamp/
 
 ## What Nightlamp v2 Catches & Misses
 
-Nightlamp v2 includes a 14-scenario planted-fault benchmark (`npm run benchmark`) verified in CI. Full details live in [docs/accuracy-report.md](docs/accuracy-report.md).
+Nightlamp v2 includes a 15-scenario planted-fault benchmark (`npm run benchmark`) verified in CI. Full details live in [docs/accuracy-report.md](docs/accuracy-report.md).
 
 **Measured benchmark results (deterministic pipeline, AI off):**
 
-- **Supported fault scenarios passed:** `8 / 8`
-- **Supported planted fault rules caught:** `18 / 18 (100.0%)`
+- **Supported fault scenarios passed:** `10 / 10`
+- **Supported planted fault rules caught:** `20 / 20 (100.0%)`
 - **Healthy baseline false positives:** `0 / 1 (0.0%)`
-- **Known limitations confirmed missed:** `5 / 5`
+- **Known limitations confirmed missed:** `4 / 4`
 - **Every finding linked to evidence:** `Yes`
 
 ### What It Catches
 
-- **Dependencies & runtime (`osv-vulnerable-dependency`, `missing-lockfile`, `eol-node-engine`):** Known OSV vulnerabilities from root `package-lock.json` (with direct `package.json` fallback) and end-of-life Node versions (`< 20`) in `engines.node`.
-- **Repository hygiene (`committed-env-file`, `env-not-gitignored`, `committed-node-modules`, `undocumented-env-vars`):** Committed `.env*` files, missing `.gitignore` `.env` rule, tracked `node_modules/`, and `process.env.<KEY>` references missing from `.env.example`.
+- **Dependencies & runtime (`osv-vulnerable-dependency`, `missing-lockfile`, `eol-node-engine`):** Known OSV vulnerabilities from root or nested monorepo `package-lock.json` files (up to 4 manifests, with `package.json` fallback) and end-of-life Node versions (`< 20`) in `engines.node`.
+- **Repository hygiene (`committed-env-file`, `env-not-gitignored`, `committed-node-modules`, `undocumented-env-vars`):** Committed `.env*` files, missing `.gitignore` `.env` rule, tracked `node_modules/`, and `process.env.<KEY>` / `import.meta.env.<KEY>` references missing from `.env.example` (across up to 24 source files).
 - **HTTP & TLS (`http-5xx-error`, `http-4xx-error`, `http-rate-limited`, `http-unreachable`, `tls-expired`, `tls-expiring-soon`):** SSRF-safe HTTP probes (private/loopback/metadata IPs blocked across DNS and redirects) plus real TLS certificate expiry (`<= 30` days warning, `<= 0` days critical).
 - **Redacted log signals (`BROKEN_WEBHOOK`, `EXPIRED_TOKEN`, `SCHEMA_DRIFT`, `RATE_LIMIT_FAILURE`, `SILENT_API_FAILURE`, `DEPRECATED_DEPENDENCY`):** Redacts bearer tokens, JWTs, API keys, connection strings, and emails before matching failure patterns and sending context to Gemini.
 
 ### Current Limitations (Documented Misses)
 
-- Audits root npm `package-lock.json` / `package.json` only — non-npm ecosystems (e.g., `requirements.txt`) and nested monorepo lockfiles are missed.
-- Repository env usage checks `process.env.<KEY>` across up to 8 source files — Vite `import.meta.env` keys and files beyond that limit are missed.
+- Audits npm `package-lock.json` / `package.json` only (up to 4 manifests) — non-npm ecosystems (e.g., `requirements.txt`) are missed.
+- Repository env usage inspects up to 24 source files — undocumented env keys only referenced in files beyond that cap are missed.
 - Log analysis matches 6 deterministic regex families — arbitrary stack traces or generic socket errors (`ECONNREFUSED`) are not matched.
 - HTTP probes inspect status codes and TLS metadata only — semantic errors returned inside `200 OK` JSON or HTML bodies are not parsed.
 - Public GitHub repositories only; unauthenticated GitHub API requests are subject to GitHub's hourly IP rate limit.

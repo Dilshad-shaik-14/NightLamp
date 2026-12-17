@@ -1,7 +1,12 @@
-import { useState, useEffect, useReducer, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useReducer, useRef } from "react";
 import "./index.css";
-import LineWaves from "./LineWaves";
-import Shuffle from "./Shuffle";
+import {
+  buildReportExportFilename,
+  getCheckCoverageOutcome,
+  getErrorActionHint,
+  serializeReportJson,
+} from "./coverageHelper";
+import { SAMPLE_SCAN_REPORT } from "./sampleReport";
 import { initialScanState, scanReducer } from "./scanState";
 import {
   fetchScanReport,
@@ -11,6 +16,9 @@ import {
   startV2Scan,
   waitForScanCompletion,
 } from "./v2Api";
+
+const LineWaves = lazy(() => import("./LineWaves"));
+const Shuffle = lazy(() => import("./Shuffle"));
 
 const SEVERITY_MAP = {
   critical: { color: "var(--status-critical)", label: "CRITICAL" },
@@ -45,21 +53,23 @@ function LandingPage({ onStart }) {
         background: "#000",
       }}
     >
-      <LineWaves
-        speed={0.3}
-        innerLineCount={32}
-        outerLineCount={36}
-        warpIntensity={1}
-        rotation={-45}
-        edgeFadeWidth={0}
-        colorCycleSpeed={1}
-        brightness={0.2}
-        color1="#ffffff"
-        color2="#ffffff"
-        color3="#ffffff"
-        enableMouseInteraction
-        mouseInfluence={2}
-      />
+      <Suspense fallback={null}>
+        <LineWaves
+          speed={0.3}
+          innerLineCount={32}
+          outerLineCount={36}
+          warpIntensity={1}
+          rotation={-45}
+          edgeFadeWidth={0}
+          colorCycleSpeed={1}
+          brightness={0.2}
+          color1="#ffffff"
+          color2="#ffffff"
+          color3="#ffffff"
+          enableMouseInteraction
+          mouseInfluence={2}
+        />
+      </Suspense>
 
       <div
         className="animate-fade-in"
@@ -77,27 +87,43 @@ function LandingPage({ onStart }) {
       >
         <div style={{ position: "relative", padding: "var(--space-xl)" }}>
           <div style={{ marginBottom: "var(--space-md)", width: "100%", overflow: "hidden" }}>
-            <Shuffle
-              text="NIGHTLAMP"
-              shuffleDirection="right"
-              duration={1.2}
-              animationMode="evenodd"
-              shuffleTimes={4}
-              ease="steps(4)"
-              stagger={0.08}
-              textAlign="center"
-              className="brand-shuffle"
-              colorFrom="var(--accent-nightlamp)"
-              colorTo="var(--accent-nightlamp)"
-              style={{
-                fontFamily: "'Jersey 25', sans-serif",
-                fontSize: "clamp(60px, 15vw, 180px)",
-                letterSpacing: "0.05em",
-                fontWeight: 400,
-                lineHeight: 0.9,
-                whiteSpace: "nowrap",
-              }}
-            />
+            <Suspense
+              fallback={
+                <div
+                  style={{
+                    fontFamily: "'Jersey 25', sans-serif",
+                    fontSize: "clamp(60px, 15vw, 180px)",
+                    letterSpacing: "0.05em",
+                    lineHeight: 0.9,
+                    color: "var(--accent-nightlamp)",
+                  }}
+                >
+                  NIGHTLAMP
+                </div>
+              }
+            >
+              <Shuffle
+                text="NIGHTLAMP"
+                shuffleDirection="right"
+                duration={1.2}
+                animationMode="evenodd"
+                shuffleTimes={4}
+                ease="steps(4)"
+                stagger={0.08}
+                textAlign="center"
+                className="brand-shuffle"
+                colorFrom="var(--accent-nightlamp)"
+                colorTo="var(--accent-nightlamp)"
+                style={{
+                  fontFamily: "'Jersey 25', sans-serif",
+                  fontSize: "clamp(60px, 15vw, 180px)",
+                  letterSpacing: "0.05em",
+                  fontWeight: 400,
+                  lineHeight: 0.9,
+                  whiteSpace: "nowrap",
+                }}
+              />
+            </Suspense>
           </div>
 
           <div
@@ -233,7 +259,10 @@ function ErrorState({ error, onRetry }) {
       <div style={{ fontWeight: "bold", fontFamily: "var(--font-display)", fontSize: "12px" }}>
         SYSTEM_ERROR
       </div>
-      <div style={{ fontSize: "13px" }}>{error}</div>
+      <div style={{ fontSize: "13px", marginTop: "4px" }}>{error}</div>
+      <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontFamily: "var(--font-mono)", marginTop: "6px" }}>
+        {getErrorActionHint(error)}
+      </div>
       <button
         type="button"
         onClick={onRetry}
@@ -409,13 +438,23 @@ function ReportDashboard({ report, onReset }) {
   const findingsList = report.findings || [];
   const evidenceById = new Map(evidenceList.map((e) => [e.id, e]));
 
+  const downloadJson = () => {
+    const blob = new Blob([serializeReportJson(report)], { type: "application/json" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = buildReportExportFilename(report);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  };
+
   return (
     <div className="animate-fade-in" style={{ maxWidth: "1000px", margin: "0 auto", padding: "var(--space-xl) var(--space-md)" }}>
       <header
+        className="report-header"
         style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-end",
           marginBottom: "var(--space-xl)",
           borderBottom: "1px solid rgba(255,255,255,0.1)",
           paddingBottom: "var(--space-lg)",
@@ -425,13 +464,41 @@ function ReportDashboard({ report, onReset }) {
           <div style={{ fontFamily: "var(--font-terminal)", color: "var(--accent-nightlamp)", fontSize: "12px", letterSpacing: "2px", marginBottom: "8px" }}>
             {">"} SCAN_RESULTS_LOADED // {report.scan.id.slice(0, 8).toUpperCase()}
           </div>
-          <h1 style={{ margin: 0, fontSize: "40px", fontFamily: "'Jersey 10', sans-serif", color: "var(--text-primary)", lineHeight: 1 }}>
+          <h1 style={{ margin: 0, fontSize: "clamp(28px, 5vw, 40px)", fontFamily: "'Jersey 10', sans-serif", color: "var(--text-primary)", lineHeight: 1, wordBreak: "break-word" }}>
             {report.scan.repoUrl || report.scan.url || "Log Diagnostic"}
           </h1>
         </div>
-        <button type="button" onClick={onReset} className="premium-button" style={{ padding: "10px 20px", fontSize: "12px" }}>
-          NEW_SCAN
-        </button>
+        <div className="report-actions no-print">
+          <button
+            type="button"
+            onClick={downloadJson}
+            style={{
+              background: "transparent",
+              color: "var(--text-primary)",
+              border: "1px solid rgba(255,255,255,0.25)",
+              padding: "10px 14px",
+              fontSize: "11px",
+            }}
+          >
+            EXPORT_JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            style={{
+              background: "transparent",
+              color: "var(--text-primary)",
+              border: "1px solid rgba(255,255,255,0.25)",
+              padding: "10px 14px",
+              fontSize: "11px",
+            }}
+          >
+            PRINT / PDF
+          </button>
+          <button type="button" onClick={onReset} className="premium-button" style={{ padding: "10px 20px", fontSize: "12px" }}>
+            NEW_SCAN
+          </button>
+        </div>
       </header>
 
       <div
@@ -476,7 +543,10 @@ function ReportDashboard({ report, onReset }) {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "var(--space-md)" }}>
           {evidenceList.map((ev) => {
-            const stateMeta = CHECK_STATE_MAP[ev.status] || CHECK_STATE_MAP.not_checked;
+            const stateMeta =
+              ev.status === "checked"
+                ? getCheckCoverageOutcome(ev, findingsList)
+                : CHECK_STATE_MAP[ev.status] || CHECK_STATE_MAP.not_checked;
             return (
               <div
                 key={ev.id}
@@ -609,25 +679,33 @@ export default function App() {
         <div className="container-full">
           <div className="hero-side">
             <div style={{ marginBottom: "var(--space-md)" }}>
-              <Shuffle
-                text="NIGHTLAMP"
-                shuffleDirection="right"
-                duration={0.8}
-                animationMode="evenodd"
-                shuffleTimes={4}
-                ease="expo.out"
-                stagger={0.05}
-                textAlign="left"
-                className="is-ready"
-                colorFrom="var(--accent-nightlamp)"
-                colorTo="var(--accent-nightlamp)"
-                style={{
-                  fontFamily: "var(--font-display)",
-                  fontSize: "12px",
-                  letterSpacing: "4px",
-                  fontWeight: "bold",
-                }}
-              />
+              <Suspense
+                fallback={
+                  <div style={{ fontFamily: "var(--font-display)", fontSize: "12px", letterSpacing: "4px", fontWeight: "bold", color: "var(--accent-nightlamp)" }}>
+                    NIGHTLAMP
+                  </div>
+                }
+              >
+                <Shuffle
+                  text="NIGHTLAMP"
+                  shuffleDirection="right"
+                  duration={0.8}
+                  animationMode="evenodd"
+                  shuffleTimes={4}
+                  ease="expo.out"
+                  stagger={0.05}
+                  textAlign="left"
+                  className="is-ready"
+                  colorFrom="var(--accent-nightlamp)"
+                  colorTo="var(--accent-nightlamp)"
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontSize: "12px",
+                    letterSpacing: "4px",
+                    fontWeight: "bold",
+                  }}
+                />
+              </Suspense>
             </div>
             <div className="animate-slide-up">
               <h1 style={{ fontSize: "7vw", lineHeight: 0.9, margin: "var(--space-lg) 0", fontWeight: 700, letterSpacing: "-0.05em" }}>
@@ -702,6 +780,20 @@ export default function App() {
                   }}
                 >
                   INITIATE_SCAN_SEQUENCE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "SCAN_SUCCESS", report: SAMPLE_SCAN_REPORT })}
+                  style={{
+                    background: "transparent",
+                    color: "var(--text-secondary)",
+                    border: "1px solid rgba(255,255,255,0.16)",
+                    padding: "12px",
+                    fontSize: "11px",
+                    letterSpacing: "1px",
+                  }}
+                >
+                  VIEW_SAMPLE_REPORT
                 </button>
               </div>
 

@@ -26,7 +26,72 @@ export interface DependencyCollectorOptions {
 const DEFAULT_TIMEOUT_MS = 8000;
 const DEFAULT_MAX_LOCKFILE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_MAX_VULN_DETAILS = 25;
+const MAX_NESTED_MANIFESTS = 4;
 const OSV_BATCH_SIZE = 500;
+
+function mergeUniquePackages(lists: LockedPackage[][]): LockedPackage[] {
+  const merged = new Map<string, LockedPackage>();
+  for (const list of lists) {
+    for (const pkg of list) {
+      const key = `${pkg.name}@${pkg.version}`;
+      if (!merged.has(key)) {
+        merged.set(key, pkg);
+      }
+    }
+  }
+  return Array.from(merged.values());
+}
+
+function sortPathsShallowestFirst(paths: string[]): string[] {
+  return [...paths].sort((a, b) => {
+    const depthDiff = a.split("/").length - b.split("/").length;
+    return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+  });
+}
+
+async function discoverGithubRepoManifests(
+  owner: string,
+  repo: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<{ defaultBranch: string; treePaths: string[] }> {
+  const repoApiUrl = `https://api.github.com/repos/${owner}/${repo}`;
+  try {
+    const repoRes = await fetchWithTimeout(
+      repoApiUrl,
+      { method: "GET", headers: { Accept: "application/vnd.github+json" } },
+      fetchImpl,
+      timeoutMs
+    );
+    if (!repoRes.ok) {
+      return { defaultBranch: "HEAD", treePaths: [] };
+    }
+    const repoJson = (await repoRes.json()) as { default_branch?: string };
+    const defaultBranch =
+      typeof repoJson.default_branch === "string" && repoJson.default_branch
+        ? repoJson.default_branch
+        : "HEAD";
+
+    const treeRes = await fetchWithTimeout(
+      `${repoApiUrl}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`,
+      { method: "GET", headers: { Accept: "application/vnd.github+json" } },
+      fetchImpl,
+      timeoutMs
+    );
+    if (!treeRes.ok) {
+      return { defaultBranch, treePaths: [] };
+    }
+    const treeJson = (await treeRes.json()) as {
+      tree?: Array<{ path?: string; type?: string }>;
+    };
+    const treePaths = (treeJson.tree ?? [])
+      .filter((item) => item.type === "blob" && typeof item.path === "string")
+      .map((item) => item.path as string);
+    return { defaultBranch, treePaths };
+  } catch {
+    return { defaultBranch: "HEAD", treePaths: [] };
+  }
+}
 
 export function parseGithubOwnerRepo(repoUrl: string): { owner: string; repo: string } | null {
   let parsed: URL;
@@ -229,6 +294,7 @@ export class DependencyCollector implements Collector {
 
     const baseRaw = `https://raw.githubusercontent.com/${parsedRepo.owner}/${parsedRepo.repo}/HEAD`;
     let source: "package-lock.json" | "package.json" = "package-lock.json";
+    let sourceFiles: string[] = [];
     let packages: LockedPackage[];
 
     const lockRes = await fetchWithTimeout(
@@ -241,25 +307,77 @@ export class DependencyCollector implements Collector {
     if (lockRes.ok) {
       const text = await readLimitedText(lockRes, this.maxLockfileBytes);
       packages = parsePackageLock(text);
+      sourceFiles = ["package-lock.json"];
     } else if (lockRes.status === 404) {
-      const pkgRes = await fetchWithTimeout(
-        `${baseRaw}/package.json`,
-        { method: "GET" },
+      const { defaultBranch, treePaths } = await discoverGithubRepoManifests(
+        parsedRepo.owner,
+        parsedRepo.repo,
         this.fetchImpl,
         this.timeoutMs
       );
-      if (pkgRes.status === 404) {
-        return createNotCheckedOutput(
-          "dependency",
-          "No package-lock.json or package.json found at repository root."
-        );
+      const branchRaw = `https://raw.githubusercontent.com/${parsedRepo.owner}/${parsedRepo.repo}/${encodeURIComponent(defaultBranch)}`;
+
+      const nestedLockPaths = sortPathsShallowestFirst(
+        treePaths.filter(
+          (p) => /(?:^|\/)package-lock\.json$/i.test(p) && !/(?:^|\/)node_modules\//.test(p)
+        )
+      ).slice(0, MAX_NESTED_MANIFESTS);
+
+      if (nestedLockPaths.length > 0) {
+        const parsedLists: LockedPackage[][] = [];
+        for (const lockPath of nestedLockPaths) {
+          const nestedRes = await fetchWithTimeout(
+            `${branchRaw}/${lockPath}`,
+            { method: "GET" },
+            this.fetchImpl,
+            this.timeoutMs
+          );
+          if (nestedRes.ok) {
+            const text = await readLimitedText(nestedRes, this.maxLockfileBytes);
+            parsedLists.push(parsePackageLock(text));
+            sourceFiles.push(lockPath);
+          }
+        }
+        packages = mergeUniquePackages(parsedLists);
+      } else {
+        const nestedPkgPaths = sortPathsShallowestFirst(
+          treePaths.filter(
+            (p) => /(?:^|\/)package\.json$/i.test(p) && !/(?:^|\/)node_modules\//.test(p)
+          )
+        ).slice(0, MAX_NESTED_MANIFESTS);
+        const candidatePkgPaths = nestedPkgPaths.length > 0 ? nestedPkgPaths : ["package.json"];
+        source = "package.json";
+        const parsedLists: LockedPackage[][] = [];
+        let sawNon404Failure: number | null = null;
+
+        for (const pkgPath of candidatePkgPaths) {
+          const rawUrl = `${pkgPath === "package.json" && treePaths.length === 0 ? baseRaw : branchRaw}/${pkgPath}`;
+          const pkgRes = await fetchWithTimeout(
+            rawUrl,
+            { method: "GET" },
+            this.fetchImpl,
+            this.timeoutMs
+          );
+          if (pkgRes.ok) {
+            const text = await readLimitedText(pkgRes, this.maxLockfileBytes);
+            parsedLists.push(parsePinnedPackageJson(text));
+            sourceFiles.push(pkgPath);
+          } else if (pkgRes.status !== 404) {
+            sawNon404Failure = pkgRes.status;
+          }
+        }
+
+        if (sourceFiles.length === 0) {
+          if (sawNon404Failure !== null) {
+            throw new Error(`Failed to fetch package.json (HTTP ${sawNon404Failure}).`);
+          }
+          return createNotCheckedOutput(
+            "dependency",
+            "No package-lock.json or package.json found in repository."
+          );
+        }
+        packages = mergeUniquePackages(parsedLists);
       }
-      if (!pkgRes.ok) {
-        throw new Error(`Failed to fetch package.json (HTTP ${pkgRes.status}).`);
-      }
-      source = "package.json";
-      const text = await readLimitedText(pkgRes, this.maxLockfileBytes);
-      packages = parsePinnedPackageJson(text);
     } else {
       throw new Error(`Failed to fetch package-lock.json (HTTP ${lockRes.status}).`);
     }
@@ -354,10 +472,15 @@ export class DependencyCollector implements Collector {
       vulnerabilities.map((v) => `${v.packageName}@${v.installedVersion}`)
     ).size;
 
+    const sourceSummary =
+      sourceFiles.length === 1 && sourceFiles[0] === source
+        ? source
+        : `${source} (${sourceFiles.join(", ")})`;
+
     const summary =
       vulnerabilities.length > 0
-        ? `Scanned ${packages.length} packages from ${source}; found ${uniqueVulnerablePackages} vulnerable package(s) across ${vulnerabilities.length} advisory match(es).`
-        : `Scanned ${packages.length} packages from ${source}; no known OSV vulnerabilities found.`;
+        ? `Scanned ${packages.length} packages from ${sourceSummary}; found ${uniqueVulnerablePackages} vulnerable package(s) across ${vulnerabilities.length} advisory match(es).`
+        : `Scanned ${packages.length} packages from ${sourceSummary}; no known OSV vulnerabilities found.`;
 
     return {
       collector: "dependency",
@@ -366,6 +489,7 @@ export class DependencyCollector implements Collector {
       data: {
         repoUrl: input.repoUrl,
         source,
+        sourceFiles,
         scannedPackageCount: packages.length,
         vulnerabilities,
       },

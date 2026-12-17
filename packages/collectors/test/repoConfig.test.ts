@@ -86,3 +86,60 @@ test("RepoConfigCollector detects committed .env, node_modules, EOL Node, and un
   assert.equal(output.data.eolNodeEngine, "18.x");
   assert.deepEqual(output.data.undocumentedEnvVars, ["GEMINI_API_KEY"]);
 });
+
+test("RepoConfigCollector detects import.meta.env keys and inspects beyond 8 source files", async () => {
+  const tree = [
+    { path: ".gitignore", type: "blob" },
+    { path: ".env.example", type: "blob" },
+    { path: "package.json", type: "blob" },
+    { path: "src/f01.ts", type: "blob" },
+    ...Array.from({ length: 8 }, (_, idx) => ({
+      path: `src/f0${idx + 2}.ts`,
+      type: "blob",
+    })),
+    { path: "src/f10_late.ts", type: "blob" },
+  ];
+
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://api.github.com/repos/org/vite-monorepo") {
+      return new Response(JSON.stringify({ default_branch: "main" }), { status: 200 });
+    }
+    if (url === "https://api.github.com/repos/org/vite-monorepo/git/trees/main?recursive=1") {
+      return new Response(JSON.stringify({ tree }), { status: 200 });
+    }
+    if (url.endsWith("/.gitignore")) {
+      return new Response(".env\n", { status: 200 });
+    }
+    if (url.endsWith("/package.json")) {
+      return new Response(JSON.stringify({ engines: { node: ">=22" } }), { status: 200 });
+    }
+    if (url.endsWith("/.env.example")) {
+      return new Response("PUBLIC_URL=\n", { status: 200 });
+    }
+    if (url.endsWith("/src/f01.ts")) {
+      return new Response(
+        "const mode = import.meta.env.MODE; const tok = import.meta.env.VITE_MAP_TOKEN;",
+        { status: 200 }
+      );
+    }
+    if (url.endsWith("/src/f10_late.ts")) {
+      return new Response("export const late = process.env.LATE_API_SECRET;", { status: 200 });
+    }
+    if (/\/src\/f0\d\.ts$/.test(url)) {
+      return new Response("export const ok = true;", { status: 200 });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const collector = new RepoConfigCollector({ fetchImpl: fakeFetch });
+  const output = await collector.collect({
+    scanId: "11111111-1111-4111-8111-111111111111",
+    url: null,
+    repoUrl: "https://github.com/org/vite-monorepo",
+    logs: "",
+  });
+
+  assert.equal(output.status, "checked");
+  assert.deepEqual(output.data.undocumentedEnvVars, ["LATE_API_SECRET", "VITE_MAP_TOKEN"]);
+});

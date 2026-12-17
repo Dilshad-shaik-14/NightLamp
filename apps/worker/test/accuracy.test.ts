@@ -14,7 +14,7 @@ const repoRoot = path.resolve(__dirname, "../../..");
 test("planted-fault benchmark catches 100% of supported rules with 0 false positives", async () => {
   const summary = await runAccuracyBenchmark();
 
-  assert.equal(summary.totalScenarios, 14);
+  assert.equal(summary.totalScenarios, 15);
   assert.equal(summary.negativeControlsTotal, 1);
   assert.equal(summary.falsePositivesCount, 0);
   assert.equal(summary.falsePositiveRate, 0);

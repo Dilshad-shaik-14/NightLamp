@@ -9,8 +9,21 @@ export interface RepoConfigCollectorOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 8000;
-const DEFAULT_MAX_SOURCE_FILES = 8;
-const IGNORED_BUILTIN_ENV = new Set(["NODE_ENV", "PORT", "VERCEL", "VERCEL_URL", "CI", "HOME", "PATH"]);
+const DEFAULT_MAX_SOURCE_FILES = 24;
+const IGNORED_BUILTIN_ENV = new Set([
+  "NODE_ENV",
+  "PORT",
+  "VERCEL",
+  "VERCEL_URL",
+  "CI",
+  "HOME",
+  "PATH",
+  "MODE",
+  "DEV",
+  "PROD",
+  "SSR",
+  "BASE_URL",
+]);
 
 async function fetchWithTimeout(
   url: string,
@@ -47,9 +60,9 @@ export function isEolNodeVersion(nodeEngine: string): boolean {
   return Number.isFinite(major) && major > 0 && major < 20;
 }
 
-export function extractProcessEnvVars(sourceText: string): string[] {
+export function extractEnvVars(sourceText: string): string[] {
   const found = new Set<string>();
-  const regex = /\bprocess\.env\.([A-Z][A-Z0-9_]*)\b/g;
+  const regex = /\b(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]*)\b/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(sourceText)) !== null) {
     const name = match[1];
@@ -58,6 +71,10 @@ export function extractProcessEnvVars(sourceText: string): string[] {
     }
   }
   return Array.from(found);
+}
+
+export function extractProcessEnvVars(sourceText: string): string[] {
+  return extractEnvVars(sourceText);
 }
 
 export function parseEnvExampleKeys(envExampleText: string): Set<string> {
@@ -201,7 +218,7 @@ export class RepoConfigCollector implements Collector {
           const res = await fetchWithTimeout(`${rawBase}/${filePath}`, this.fetchImpl, this.timeoutMs);
           if (res.ok) {
             const text = (await res.text()).slice(0, 64 * 1024);
-            for (const key of extractProcessEnvVars(text)) {
+            for (const key of extractEnvVars(text)) {
               usedEnvVars.add(key);
             }
           }
